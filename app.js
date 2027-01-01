@@ -25,74 +25,9 @@ let activeWorkDays = [1, 2, 3, 4, 5];
 let selectedMarkStudent = null;
 let editingStudentId = null;
 
-// ===== Preferences (Language & Sound) =====
-let lang = localStorage.getItem('sa_lang') || 'en';
+// ===== Preferences (Sound only — English enforced) =====
+localStorage.removeItem('sa_lang');
 let soundOn = localStorage.getItem('sa_sound') !== 'off';
-
-const I18N = {
-  en: {
-    installShort: 'Install',
-    installTitle: 'Install ZACAST SmartAttend',
-    installDesc: 'Add to home screen for fast offline access',
-    install: 'Install',
-    signIn: 'Sign In',
-    signOut: 'Sign Out',
-    orUse: 'Or Use',
-    faceRec: 'Face Recognition',
-    fingerprint: 'Fingerprint',
-    regFp: 'Register my fingerprint',
-    faceScanTitle: 'Face Scan',
-    scanTip: 'Look at the camera and keep your face inside the frame',
-    readySub: 'Ready to record attendance',
-    morning: 'Good Morning!',
-    afternoon: 'Good Afternoon!',
-    evening: 'Good Evening!',
-    alreadyRec: 'Already Recorded',
-    recorded: 'Attendance Recorded!',
-    welcome: 'Welcome to ZACAST!',
-    goodbye: 'Goodbye!',
-    tryAgain: 'Please try again or contact the admin.',
-    logout: 'Log Out',
-    attendanceScreen: 'Student Attendance',
-    logoutReturn: 'Log Out to Student Attendance',
-  },
-  ha: {
-    installShort: 'Saka App',
-    installTitle: 'Saka ZACAST SmartAttend',
-    installDesc: 'Saka a wayar ka don saukin amfani ko ba intanet',
-    install: 'Saka',
-    signIn: 'Shiga',
-    signOut: 'Fita',
-    orUse: 'Ko Yi Amfani Da',
-    faceRec: 'Duba Fuska',
-    fingerprint: 'Yatsa (Fingerprint)',
-    regFp: 'Yi rajistar yatsa na',
-    faceScanTitle: 'Duba Fuska',
-    scanTip: 'Kalli kamara kuma ka sanya fuskarka cikin akwatin',
-    readySub: 'A shirye don yin rajista',
-    morning: 'Barka da safiya!',
-    afternoon: 'Barka da rana!',
-    evening: 'Barka da yamma!',
-    alreadyRec: 'An Riga An Yi Rajista',
-    recorded: 'An Yi Rajista Lafiya!',
-    welcome: 'Barka da zuwa ZACAST!',
-    goodbye: 'Sai anjima!',
-    tryAgain: 'Da fatan za a sake gwadawa ko a tuntubi admin.',
-    logout: 'Fita',
-    attendanceScreen: 'Wurin Halartar Dalibai',
-    logoutReturn: 'Fita (Koma Wurin Dalibai)',
-  },
-};
-
-const t = (k) => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
-
-function applyLang() {
-  document.querySelectorAll('[data-i18n]').forEach((el) => {
-    el.textContent = t(el.dataset.i18n);
-  });
-  $('langBtn').textContent = lang === 'en' ? 'HA' : 'EN';
-  updateClock();
-}
 
 function updateSoundBtn() {
   const b = $('soundBtn');
@@ -101,13 +36,6 @@ function updateSoundBtn() {
     ? '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/></svg>'
     : '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6"/></svg>';
 }
-
-$('langBtn').onclick = () => {
-  lang = lang === 'en' ? 'ha' : 'en';
-  localStorage.setItem('sa_lang', lang);
-  applyLang();
-  toast(lang === 'ha' ? 'An canja zuwa Hausa' : 'Switched to English', 'ok');
-};
 
 $('soundBtn').onclick = () => {
   soundOn = !soundOn;
@@ -134,16 +62,8 @@ function updateClock() {
   });
   $('today').textContent = now.toLocaleDateString('en-GB', { ...TZ, dateStyle: 'medium' });
   $('weekday').textContent = now.toLocaleDateString('en-GB', { ...TZ, weekday: 'long' });
-
-  const lagosHour = Number(
-    new Intl.DateTimeFormat('en-GB', { ...TZ, hour: '2-digit', hour12: false }).format(now)
-  );
-  const greetKey = lagosHour < 12 ? 'morning' : lagosHour < 17 ? 'afternoon' : 'evening';
-  if ($('greetTitle')) $('greetTitle').textContent = t(greetKey);
-  if ($('greetSub')) $('greetSub').textContent = t('readySub');
 }
 updateClock();
-applyLang();
 updateSoundBtn();
 setInterval(updateClock, 1000);
 
@@ -504,7 +424,7 @@ const show = (html, bad) => {
 
 const fail = (txt) => {
   playTone('bad');
-  show(`${badSvg}<h2>${esc(txt)}</h2><p>${esc(t('tryAgain'))}</p>`, true);
+  show(`${badSvg}<h2>${esc(txt)}</h2><p>Please try again or contact the admin.</p>`, true);
 };
 
 const where = () =>
@@ -534,13 +454,13 @@ if (urlAction === 'in' || urlAction === 'out') pick(urlAction);
 
 function outcome(r) {
   const errs = {
-    not_found: lang === 'ha' ? 'Ba a sami bayanin ka ba.' : 'Sorry, no record found.',
-    not_open: lang === 'ha' ? 'Ba a bude rajista ba tukuna.' : 'Attendance is not open yet.',
-    closed: lang === 'ha' ? 'An rufe rajistar yau.' : 'Attendance is closed.',
-    not_work_day: lang === 'ha' ? 'Yau ba ranar rajista ba ce.' : 'Today is not an attendance day.',
-    outside: lang === 'ha' ? 'Ba ka cikin makaranta ba.' : 'You are not inside the college.',
-    no_location: lang === 'ha' ? 'Da fatan za a kunna location.' : 'Please turn on your location.',
-    no_sign_in: lang === 'ha' ? 'Ba ka yi sign in ba yau.' : 'You did not sign in today.',
+    not_found: 'Sorry, no record found.',
+    not_open: 'Attendance is not open yet.',
+    closed: 'Attendance is closed.',
+    not_work_day: 'Today is not an attendance day.',
+    outside: 'You are not inside the college.',
+    no_location: 'Please turn on your location.',
+    no_sign_in: 'You did not sign in today.',
   };
   if (errs[r.result]) {
     r.result === 'not_found'
@@ -552,7 +472,7 @@ function outcome(r) {
   playTone('ok');
   if (!done) launchConfetti();
   show(
-    `${okSvg}<h2>${done ? t('alreadyRec') : t('recorded')}</h2><div class="info">${[
+    `${okSvg}<h2>${done ? 'Already Recorded' : 'Attendance Recorded!'}</h2><div class="info">${[
       ['Name', r.name],
       ['Adm. No', r.admission_number],
       ['Department', r.department],
@@ -562,21 +482,14 @@ function outcome(r) {
     ]
       .map((x) => `<span>${x[0]}:</span><b>${esc(x[1])}</b>`)
       .join('')}</div><h3 class="pill">Status: ${esc(r.status)}</h3><b>${
-      action === 'in' ? t('welcome') : t('goodbye')
+      action === 'in' ? 'Welcome to ZACAST!' : 'Goodbye!'
     }</b>`
   );
-  const spoken =
-    lang === 'ha'
-      ? done
-        ? `${r.name}, an riga an yi rajistar ka.`
-        : action === 'in'
-        ? `Barka da zuwa, ${r.name}.`
-        : `Sai anjima, ${r.name}.`
-      : done
-      ? `${r.name}, you are already recorded.`
-      : action === 'in'
-      ? `Welcome, ${r.name}.`
-      : `Goodbye, ${r.name}.`;
+  const spoken = done
+    ? `${r.name}, you are already recorded.`
+    : action === 'in'
+    ? `Welcome, ${r.name}.`
+    : `Goodbye, ${r.name}.`;
   voice(done ? 'already' : action, r, spoken);
 }
 
@@ -594,17 +507,14 @@ async function attend() {
   ensureAudio();
   try {
     page('scanPage');
-    setScanProgress(lang === 'ha' ? 'Ana bude kamara...' : 'Opening camera...', 10);
+    setScanProgress('Opening camera...', 10);
     await camera($('cam'));
-    setScanProgress(lang === 'ha' ? 'Ana loda tsarin gane fuska...' : 'Loading face model...', 28);
+    setScanProgress('Loading face model...', 28);
     await models();
-    setScanProgress(lang === 'ha' ? 'Ana neman fuska...' : 'Looking for face...', 42);
+    setScanProgress('Looking for face...', 42);
     const [f, pos] = await Promise.all([
       readFace($('cam'), (got, total) => {
-        setScanProgress(
-          lang === 'ha' ? `An dauka (${got}/${total})... tsaya cak` : `Hold still — frame ${got}/${total}`,
-          42 + (got / total) * 42
-        );
+        setScanProgress(`Hold still — frame ${got}/${total}`, 42 + (got / total) * 42);
       }),
       where(),
     ]);
@@ -612,8 +522,8 @@ async function attend() {
       page('home');
       return;
     }
-    if (!f) return fail(lang === 'ha' ? 'Ba a ga fuska ba. Nemi haske mai kyau.' : 'No face seen. Use good light.');
-    setScanProgress(lang === 'ha' ? 'Ana tabbatarwa...' : 'Verifying attendance...', 94);
+    if (!f) return fail('No face seen. Use good light.');
+    setScanProgress('Verifying attendance...', 94);
     const { data: r, error } = await db.rpc('record_face', {
       p_face: f.data,
       p_action: action,
@@ -641,8 +551,28 @@ $('cancelScan').onclick = () => {
 
 // ===== Fingerprint (WebAuthn) =====
 async function fp(body) {
+  if (!navigator.onLine) {
+    throw new Error('No internet connection. Fingerprint requires internet.');
+  }
   const { data, error } = await db.functions.invoke('fingerprint', { body });
-  if (error || data?.error) throw new Error(data?.error || 'Fingerprint server not reached.');
+  if (error || data?.error) {
+    let msg = data?.error || '';
+    if (!msg && error?.context) {
+      if (error.context.status === 404) {
+        msg = 'Fingerprint function is not deployed on Supabase yet.';
+      } else {
+        try {
+          const j = await error.context.json();
+          if (j?.code === 'NOT_FOUND') {
+            msg = 'Fingerprint function is not deployed on Supabase yet.';
+          } else if (j?.error) {
+            msg = j.error;
+          }
+        } catch {}
+      }
+    }
+    throw new Error(msg || 'Fingerprint server not reached.');
+  }
   return data;
 }
 
@@ -651,7 +581,7 @@ $('fpBtn').onclick = async () => {
   busy = true;
   ensureAudio();
   try {
-    toast(lang === 'ha' ? 'Sanya yatsanka...' : 'Touch fingerprint sensor...');
+    toast('Touch fingerprint sensor...');
     const { options, id } = await fp({ step: 'authOptions' });
     const response = await SimpleWebAuthnBrowser.startAuthentication({ optionsJSON: options });
     const pos = await where();
@@ -728,12 +658,7 @@ function handleAdminTimeout() {
   if (currentPage === 'login') {
     $('pw').value = '';
     document.querySelectorAll('.modal-bg').forEach((m) => (m.hidden = true));
-    toast(
-      lang === 'ha'
-        ? 'Bayan minti 2 ba aiki — an dawo shafin farko.'
-        : 'Inactive for 2 min — returned to Home.',
-      'ok'
-    );
+    toast('Inactive for 2 min — returned to Home.', 'ok');
     page('home');
   } else {
     doLogout(true);
@@ -749,11 +674,7 @@ function resetAdminIdleTimer() {
   idleWarnTimer = setTimeout(() => {
     if (!ADMIN_PAGES.includes(currentPage) || warnedIdle) return;
     warnedIdle = true;
-    toast(
-      lang === 'ha'
-        ? 'Zai koma shafin farko nan da dakika 15...'
-        : 'Returning to Home in 15s due to inactivity...'
-    );
+    toast('Returning to Home in 15s due to inactivity...');
   }, ADMIN_WARN_MS);
   idleTimer = setTimeout(handleAdminTimeout, ADMIN_IDLE_MS);
 }
@@ -837,7 +758,7 @@ $('logo').onclick = () => {
     page('login');
   } else if (taps >= 2) {
     const left = 5 - taps;
-    toast(lang === 'ha' ? `Saura taba ${left} don bude Admin` : `${left} more taps for Admin`);
+    toast(`${left} more taps for Admin`);
   }
 };
 document.querySelectorAll('.back').forEach((b) => (b.onclick = () => page('home')));
@@ -900,19 +821,9 @@ async function doLogout(isAutoTimeout = false) {
     await refreshBtn();
     btns.forEach((b) => (b.disabled = false));
     if (isAutoTimeout === true) {
-      toast(
-        lang === 'ha'
-          ? 'Bayan minti 2 ba aiki — an dawo shafin farko.'
-          : 'Idle for 2 min — returned to Student Attendance.',
-        'ok'
-      );
+      toast('Idle for 2 min — returned to Student Attendance.', 'ok');
     } else {
-      toast(
-        lang === 'ha'
-          ? 'An fita — an dawo wurin halartar dalibai.'
-          : 'Logged out — back to Student Attendance.',
-        'ok'
-      );
+      toast('Logged out — back to Student Attendance.', 'ok');
     }
     page('home');
   }
