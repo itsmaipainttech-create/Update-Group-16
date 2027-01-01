@@ -1,4 +1,4 @@
-const CACHE_NAME = 'smartattend-v10';
+const CACHE_NAME = 'smartattend-v11';
 const FONT_CACHE = 'smartattend-fonts-v1';
 
 const PRECACHE_ASSETS = [
@@ -6,6 +6,7 @@ const PRECACHE_ASSETS = [
   './index.html',
   './app.js',
   './manifest.json',
+  './logo-transparent.png',
   './icon-192.png',
   './icon-512.png',
   './icon-maskable-512.png',
