@@ -1,0 +1,47 @@
+// Supabase Edge Function "speak". The Gemini key stays in Secrets.
+import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+const reply = (body: unknown, status = 200) => Response.json(body, { status, headers: cors });
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    const { type, admission_number } = await req.json();
+    let text = "Sorry, there is no record of you in this system.";
+    let voice = "Kore";
+    if (type !== "not_found") {
+      const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+      const { data: s } = await db.from("students").select("full_name,gender")
+        .eq("admission_number", admission_number).single();
+      if (!s) return reply({ error: "no student" }, 404);
+      voice = s.gender === "Male" ? "Puck" : "Kore";
+      text = type === "in" ? `Welcome, ${s.full_name}.`
+        : type === "out" ? `Goodbye, ${s.full_name}.`
+        : `${s.full_name}, you are already recorded.`;
+    }
+    const res = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": Deno.env.get("GEMINI_API_KEY")! },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+          },
+        }),
+      },
+    );
+    const out = await res.json();
+    const audio = out.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!audio) { console.error(JSON.stringify(out)); return reply({ error: "no audio" }, 502); }
+    return reply({ audio });
+  } catch (e) {
+    console.error(e);
+    return reply({ error: "failed" }, 500);
+  }
+});

@@ -1,0 +1,105 @@
+// Supabase Edge Function "fingerprint"
+import { createClient } from "npm:@supabase/supabase-js@2.45.4";
+import {
+  generateRegistrationOptions, verifyRegistrationResponse,
+  generateAuthenticationOptions, verifyAuthenticationResponse,
+} from "npm:@simplewebauthn/server@13.1.1";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+const reply = (body: unknown) => Response.json(body, { headers: cors });
+const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+const toB64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const fresh = (row: any, minutes: number) => row && Date.now() - Date.parse(row.created_at) < minutes * 60000;
+
+function outside(cfg: any, lat: number, lng: number) {
+  const r = Math.PI / 180;
+  const h = Math.sin((lat - cfg.latitude) * r / 2) ** 2 +
+    Math.cos(cfg.latitude * r) * Math.cos(lat * r) * Math.sin((lng - cfg.longitude) * r / 2) ** 2;
+  return 12742000 * Math.asin(Math.min(1, Math.sqrt(h))) > cfg.radius_m;
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  try {
+    const b = await req.json();
+    const origin = req.headers.get("origin")!;
+    const rpID = new URL(origin).hostname;
+
+    // admin only: one-time registration code
+    if (b.step === "code") {
+      const token = req.headers.get("authorization")?.replace("Bearer ", "") ?? "";
+      const { data: u } = await db.auth.getUser(token);
+      const { data: admin } = await db.from("admins").select("user_id").eq("user_id", u.user?.id ?? "").maybeSingle();
+      if (!admin) return reply({ error: "Admin only" });
+      const code = crypto.randomUUID().slice(0, 8);
+      await db.from("webauthn_challenges").delete().eq("student_id", b.student_id);
+      await db.from("webauthn_challenges").insert({ challenge: "code:" + code, student_id: b.student_id });
+      return reply({ code });
+    }
+
+    if (b.step === "regOptions") {
+      const { data: s } = await db.from("students").select("id,full_name,admission_number")
+        .eq("admission_number", b.admission_number).eq("active", true).maybeSingle();
+      const { data: row } = await db.from("webauthn_challenges").select("*")
+        .eq("challenge", "code:" + String(b.code).toLowerCase()).maybeSingle();
+      if (!s || !fresh(row, 30) || row.student_id !== s.id) return reply({ error: "Wrong or expired code" });
+      const options = await generateRegistrationOptions({
+        rpName: "ZACAST SmartAttend", rpID,
+        userName: s.admission_number, userDisplayName: s.full_name,
+        authenticatorSelection: { authenticatorAttachment: "platform", residentKey: "required", userVerification: "required" },
+      });
+      await db.from("webauthn_challenges").update({ challenge: options.challenge }).eq("id", row.id);
+      return reply({ options, id: row.id });
+    }
+
+    if (b.step === "authOptions") {
+      const options = await generateAuthenticationOptions({ rpID, userVerification: "required" });
+      const { data } = await db.from("webauthn_challenges").insert({ challenge: options.challenge }).select("id").single();
+      return reply({ options, id: data!.id });
+    }
+
+    // each challenge is used once
+    const { data: row } = await db.from("webauthn_challenges").delete().eq("id", b.id).select().maybeSingle();
+    if (!fresh(row, 30)) return reply({ error: "Time expired. Try again." });
+    const expected = { response: b.response, expectedChallenge: row.challenge, expectedOrigin: origin, expectedRPID: rpID };
+
+    if (b.step === "regVerify") {
+      if (!row.student_id) return reply({ error: "Not allowed" });
+      const v = await verifyRegistrationResponse(expected);
+      if (!v.verified) return reply({ error: "Not verified" });
+      const c = v.registrationInfo!.credential;
+      await db.from("fingerprints").delete().eq("student_id", row.student_id);
+      const { error } = await db.from("fingerprints").insert({
+        student_id: row.student_id, credential_id: c.id, public_key: toB64(c.publicKey), counter: c.counter,
+      });
+      return reply(error ? { error: error.message } : { ok: true });
+    }
+
+    if (b.step === "authVerify") {
+      const { data: f } = await db.from("fingerprints").select("*").eq("credential_id", b.response.id).maybeSingle();
+      if (!f) return reply({ result: "not_found" });
+      const v = await verifyAuthenticationResponse({
+        ...expected,
+        credential: { id: f.credential_id, publicKey: fromB64(f.public_key), counter: Number(f.counter) },
+      });
+      if (!v.verified) return reply({ result: "not_found" });
+      await db.from("fingerprints").update({ counter: v.authenticationInfo.newCounter }).eq("id", f.id);
+      const { data: cfg } = await db.from("settings").select("*").eq("id", 1).single();
+      if (cfg.latitude != null && cfg.longitude != null) {
+        if (b.lat == null) return reply({ result: "no_location" });
+        if (outside(cfg, b.lat, b.lng)) return reply({ result: "outside" });
+      }
+      const { data, error } = await db.rpc("save_attendance", { p_student: f.student_id, p_action: b.action, p_method: "Fingerprint" });
+      if (error) throw error;
+      return reply(data);
+    }
+    return reply({ error: "Unknown step" });
+  } catch (e) {
+    console.error(e);
+    return reply({ error: "Fingerprint check failed" });
+  }
+});

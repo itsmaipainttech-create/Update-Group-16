@@ -1,0 +1,8 @@
+{
+  "name": "ZACAST SmartAttend",
+  "description": "Biometric student attendance tracking app with face recognition, fingerprint authentication, and admin portal for Zamfara College of Arts, Science and Technology.",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ]
+}
