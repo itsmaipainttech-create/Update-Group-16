@@ -1,199 +1,1311 @@
-const db=supabase.createClient('https://jynnylesdvtlsrnxsioo.supabase.co','sb_publishable_T5YhNVGEJ4I0NBzGPANdDg_Sh_be6BO');
-const $=id=>document.getElementById(id),TZ={timeZone:'Africa/Lagos'};
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const time=v=>v?new Date(v).toLocaleTimeString('en-NG',{...TZ,hour:'2-digit',minute:'2-digit'}):'-';
-const today=()=>new Date().toLocaleDateString('en-CA',TZ);
-let face=null,rows=[],busy=false,ready;
+const db = supabase.createClient(
+  'https://jynnylesdvtlsrnxsioo.supabase.co',
+  'sb_publishable_T5YhNVGEJ4I0NBzGPANdDg_Sh_be6BO'
+);
 
-setTimeout(()=>{$('splash').style.opacity=0;setTimeout(()=>$('splash').hidden=true,500)},3200);
-setInterval(()=>{$('clock').textContent=new Date().toLocaleTimeString('en-US',{...TZ,hour:'2-digit',minute:'2-digit',second:'2-digit'});$('today').textContent=new Date().toLocaleDateString('en-GB',{...TZ,dateStyle:'medium'});$('weekday').textContent=new Date().toLocaleDateString('en-GB',{...TZ,weekday:'long'})},1000);
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+const $ = (id) => document.getElementById(id);
+const TZ = { timeZone: 'Africa/Lagos' };
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const time = (v) =>
+  v ? new Date(v).toLocaleTimeString('en-NG', { ...TZ, hour: '2-digit', minute: '2-digit' }) : '-';
+const today = () => new Date().toLocaleDateString('en-CA', TZ);
 
-function models(){
-  const u='https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
-  return ready||=Promise.all(['tinyFaceDetector','faceLandmark68Net','faceRecognitionNet','ageGenderNet'].map(n=>faceapi.nets[n].loadFromUri(u))).catch(e=>{ready=null;throw e});
+let face = null;
+let rows = [];
+let rawStudents = [];
+let rawAttendance = [];
+let busy = false;
+let scanCancelled = false;
+let ready = null;
+let audio = null;
+let lastAdm = '';
+let statusFilter = 'All';
+let activeWorkDays = [1, 2, 3, 4, 5];
+let selectedMarkStudent = null;
+let editingStudentId = null;
+
+// ===== Preferences (Language & Sound) =====
+let lang = localStorage.getItem('sa_lang') || 'en';
+let soundOn = localStorage.getItem('sa_sound') !== 'off';
+
+const I18N = {
+  en: {
+    installShort: 'Install',
+    installTitle: 'Install ZACAST SmartAttend',
+    installDesc: 'Add to home screen for fast offline access',
+    install: 'Install',
+    signIn: 'Sign In',
+    signOut: 'Sign Out',
+    orUse: 'Or Use',
+    faceRec: 'Face Recognition',
+    fingerprint: 'Fingerprint',
+    regFp: 'Register my fingerprint',
+    faceScanTitle: 'Face Scan',
+    scanTip: 'Look at the camera and keep your face inside the frame',
+    readySub: 'Ready to record attendance',
+    morning: 'Good Morning!',
+    afternoon: 'Good Afternoon!',
+    evening: 'Good Evening!',
+    alreadyRec: 'Already Recorded',
+    recorded: 'Attendance Recorded!',
+    welcome: 'Welcome to ZACAST!',
+    goodbye: 'Goodbye!',
+    tryAgain: 'Please try again or contact the admin.',
+  },
+  ha: {
+    installShort: 'Saka App',
+    installTitle: 'Saka ZACAST SmartAttend',
+    installDesc: 'Saka a wayar ka don saukin amfani ko ba intanet',
+    install: 'Saka',
+    signIn: 'Shiga',
+    signOut: 'Fita',
+    orUse: 'Ko Yi Amfani Da',
+    faceRec: 'Duba Fuska',
+    fingerprint: 'Yatsa (Fingerprint)',
+    regFp: 'Yi rajistar yatsa na',
+    faceScanTitle: 'Duba Fuska',
+    scanTip: 'Kalli kamara kuma ka sanya fuskarka cikin akwatin',
+    readySub: 'A shirye don yin rajista',
+    morning: 'Barka da safiya!',
+    afternoon: 'Barka da rana!',
+    evening: 'Barka da yamma!',
+    alreadyRec: 'An Riga An Yi Rajista',
+    recorded: 'An Yi Rajista Lafiya!',
+    welcome: 'Barka da zuwa ZACAST!',
+    goodbye: 'Sai anjima!',
+    tryAgain: 'Da fatan za a sake gwadawa ko a tuntubi admin.',
+  },
+};
+
+const t = (k) => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
+
+function applyLang() {
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  $('langBtn').textContent = lang === 'en' ? 'HA' : 'EN';
+  updateClock();
 }
-async function camera(v){v.hidden=false;v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});await v.play()}
-function stop(v){v.srcObject?.getTracks().forEach(t=>t.stop());v.hidden=true}
-// average of 3 good frames
-async function readFace(v){
-  const got=[];
-  for(let i=0;i<40&&got.length<3;i++){
-    const r=await faceapi.detectSingleFace(v,new faceapi.TinyFaceDetectorOptions()).withFaceLandmarks().withAgeAndGender().withFaceDescriptor();
-    if(r)got.push(r);
-    await new Promise(s=>setTimeout(s,200));
+
+function updateSoundBtn() {
+  const b = $('soundBtn');
+  b.style.opacity = soundOn ? '1' : '0.5';
+  b.innerHTML = soundOn
+    ? '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6"/></svg>';
+}
+
+$('langBtn').onclick = () => {
+  lang = lang === 'en' ? 'ha' : 'en';
+  localStorage.setItem('sa_lang', lang);
+  applyLang();
+  toast(lang === 'ha' ? 'An canja zuwa Hausa' : 'Switched to English', 'ok');
+};
+
+$('soundBtn').onclick = () => {
+  soundOn = !soundOn;
+  localStorage.setItem('sa_sound', soundOn ? 'on' : 'off');
+  updateSoundBtn();
+  toast(soundOn ? 'Sound on' : 'Sound muted');
+};
+
+// ===== Splash Screen & Live Clock =====
+setTimeout(() => {
+  $('splash').classList.add('splash-out');
+  setTimeout(() => {
+    $('splash').hidden = true;
+  }, 520);
+}, 2400);
+
+function updateClock() {
+  const now = new Date();
+  $('clock').textContent = now.toLocaleTimeString('en-US', {
+    ...TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  $('today').textContent = now.toLocaleDateString('en-GB', { ...TZ, dateStyle: 'medium' });
+  $('weekday').textContent = now.toLocaleDateString('en-GB', { ...TZ, weekday: 'long' });
+
+  const lagosHour = Number(
+    new Intl.DateTimeFormat('en-GB', { ...TZ, hour: '2-digit', hour12: false }).format(now)
+  );
+  const greetKey = lagosHour < 12 ? 'morning' : lagosHour < 17 ? 'afternoon' : 'evening';
+  if ($('greetTitle')) $('greetTitle').textContent = t(greetKey);
+  if ($('greetSub')) $('greetSub').textContent = t('readySub');
+}
+updateClock();
+applyLang();
+updateSoundBtn();
+setInterval(updateClock, 1000);
+
+// ===== Button Ripple Micro-Interaction =====
+document.addEventListener('pointerdown', (e) => {
+  const btn = e.target.closest('button');
+  if (!btn || btn.disabled) return;
+  const r = btn.getBoundingClientRect();
+  const s = Math.max(r.width, r.height);
+  const el = document.createElement('span');
+  el.className = 'ripple';
+  el.style.width = el.style.height = s + 'px';
+  el.style.left = e.clientX - r.left - s / 2 + 'px';
+  el.style.top = e.clientY - r.top - s / 2 + 'px';
+  btn.appendChild(el);
+  setTimeout(() => el.remove(), 600);
+});
+
+// ===== Toast & Modal Helpers (Zero native alert/confirm/prompt) =====
+let toastTimer = null;
+function toast(msg, kind = '') {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = kind;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.hidden = true;
+  }, 3200);
+}
+
+function openModal(id) {
+  $(id).hidden = false;
+}
+function closeModal(id) {
+  $(id).hidden = true;
+}
+
+document.querySelectorAll('[data-close]').forEach((b) => {
+  b.onclick = () => closeModal(b.dataset.close);
+});
+document.querySelectorAll('.modal-bg').forEach((bg) => {
+  bg.onclick = (e) => {
+    if (e.target === bg && bg.id !== 'confirmModal') bg.hidden = true;
+  };
+});
+
+function askConfirm(message, title = 'Confirm') {
+  return new Promise((resolve) => {
+    $('confirmTitle').textContent = title;
+    $('confirmMsg').textContent = message;
+    openModal('confirmModal');
+    const finish = (val) => {
+      closeModal('confirmModal');
+      $('confirmYes').onclick = null;
+      $('confirmNo').onclick = null;
+      resolve(val);
+    };
+    $('confirmYes').onclick = () => finish(true);
+    $('confirmNo').onclick = () => finish(false);
+  });
+}
+
+// ===== PWA Install Prompt, Update Ready & Offline Detection =====
+let deferredPrompt = null;
+const isStandalone =
+  window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/.test(window.navigator.userAgent.toLowerCase());
+
+function syncInstallUI() {
+  if (isStandalone) {
+    $('installBanner').hidden = true;
+    $('pwaBadgeBtn').hidden = true;
+    $('setInstallBtn').hidden = true;
+    return;
   }
-  if(got.length<3)return null;
-  return {data:Array.from(got[0].descriptor,(_,i)=>got.reduce((a,r)=>a+r.descriptor[i],0)/3),gender:got[2].gender==='male'?'Male':'Female'};
+  const showPrompt = !!deferredPrompt || isIOS;
+  $('installBanner').hidden = !showPrompt;
+  $('pwaBadgeBtn').hidden = !showPrompt;
+  $('setInstallBtn').hidden = !showPrompt;
 }
-let audio;
-// Gemini voice first, phone voice if it fails
-async function voice(type,r,text){
-  try{
-    const {data,error}=await db.functions.invoke('speak',{body:{type,admission_number:r?.admission_number}});
-    if(error||!data?.audio)throw error;
-    let b=Uint8Array.from(atob(data.audio),c=>c.charCodeAt(0));
-    if(String.fromCharCode(...b.slice(0,4))!=='RIFF'){
-      const h=new DataView(new ArrayBuffer(44)),w=(o,t)=>[...t].forEach((c,i)=>h.setUint8(o+i,c.charCodeAt(0)));
-      w(0,'RIFF');h.setUint32(4,36+b.length,true);w(8,'WAVEfmt ');h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);
-      h.setUint32(24,24000,true);h.setUint32(28,48000,true);h.setUint16(32,2,true);h.setUint16(34,16,true);w(36,'data');h.setUint32(40,b.length,true);
-      b=new Uint8Array(await new Blob([h,b]).arrayBuffer());
+
+async function triggerInstall() {
+  if (deferredPrompt) {
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      deferredPrompt = null;
+      toast('App installed successfully!', 'ok');
     }
-    const src=audio.createBufferSource();src.buffer=await audio.decodeAudioData(b.buffer);src.connect(audio.destination);src.start();
-  }catch(e){say(text,r?.gender)}
+    syncInstallUI();
+    return;
+  }
+  if (isIOS) {
+    openModal('iosModal');
+  }
 }
-function say(text,gender){
-  const u=new SpeechSynthesisUtterance(text),want=gender==='Male'?/\bmale|david|daniel|george/i:/female|zira|samantha|victoria/i;
-  u.lang='en-GB';const v=speechSynthesis.getVoices().find(x=>x.lang.startsWith('en')&&want.test(x.name));if(v)u.voice=v;
-  speechSynthesis.cancel();speechSynthesis.speak(u);
-}
-const show=(html,bad)=>{$('msg').innerHTML=html;$('result').classList.toggle('bad',!!bad);page('result')};
-const fail=t=>show(`<div class="mark">!</div><h2>${t}</h2><p>Please try again or contact the admin.</p>`,true);
-const where=()=>new Promise(res=>navigator.geolocation.getCurrentPosition(p=>res(p.coords),()=>res({}),{enableHighAccuracy:true,timeout:10000}));
 
-let action='in';
-const pick=a=>{action=a;$('inBtn').classList.toggle('on',a==='in');$('outBtn').classList.toggle('on',a==='out')};
-$('inBtn').onclick=()=>pick('in');$('outBtn').onclick=()=>pick('out');
-function outcome(r){
-    const errs={not_found:'Sorry, no record found.',not_open:'Attendance is not open yet.',closed:'Attendance is closed.',not_work_day:'Today is not an attendance day.',outside:'You are not inside the college.',no_location:'Please turn on your location.',no_sign_in:'You did not sign in today.'};
-    if(errs[r.result]){r.result==='not_found'?voice('not_found',null,'Sorry, there is no record of you in this system.'):say(errs[r.result]);return fail(errs[r.result])}
-    const done=r.result==='already';
-    show(`<div class="mark">✓</div><h2>${done?'Already Recorded':'Attendance Recorded!'}</h2><div class="info">${[['Name',r.name],['Adm. No',r.admission_number],['Department',r.department],['Date',r.day+', '+r.date],['Time in',time(r.time_in)],['Time out',time(r.time_out)]].map(x=>`<span>${x[0]}:</span><b>${esc(x[1])}</b>`).join('')}</div><h3 class="pill">Status: ${esc(r.status)}</h3><b>${action==='in'?'Welcome to ZACAST!':'Goodbye!'}</b>`);
-    voice(done?'already':action,r,done?`${r.name}, you are already recorded.`:action==='in'?`Welcome, ${r.name}.`:`Goodbye, ${r.name}.`);
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  syncInstallUI();
+});
+window.addEventListener('appinstalled', () => {
+  deferredPrompt = null;
+  $('installBanner').hidden = true;
+  $('pwaBadgeBtn').hidden = true;
+  $('setInstallBtn').hidden = true;
+  toast('ZACAST SmartAttend installed!', 'ok');
+});
+
+$('installBtn').onclick = triggerInstall;
+$('pwaBadgeBtn').onclick = triggerInstall;
+$('setInstallBtn').onclick = triggerInstall;
+syncInstallUI();
+
+// Connectivity indicator
+function syncOnline() {
+  $('offlineBar').hidden = navigator.onLine;
 }
-async function attend(){
-  if(busy)return;busy=true;
-  speechSynthesis.speak(new SpeechSynthesisUtterance(''));
-  audio||=new AudioContext();audio.resume();
-  try{
-    page('scanPage');await camera($('cam'));await models();
-    const [f,pos]=await Promise.all([readFace($('cam')),where()]);
-    if(!f)return fail('No face seen. Use good light.');
-    const {data:r,error}=await db.rpc('record_face',{p_face:f.data,p_action:action,p_lat:pos.latitude??null,p_lng:pos.longitude??null});
-    if(error)throw error;
+window.addEventListener('online', () => {
+  syncOnline();
+  toast('Back online!', 'ok');
+});
+window.addEventListener('offline', () => {
+  syncOnline();
+});
+syncOnline();
+
+// Service Worker with update detection
+let waitingWorker = null;
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .register('/sw.js')
+    .then((reg) => {
+      if (reg.waiting) {
+        waitingWorker = reg.waiting;
+        $('updateBar').hidden = false;
+      }
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            waitingWorker = nw;
+            $('updateBar').hidden = false;
+          }
+        });
+      });
+    })
+    .catch((e) => console.warn('SW registration failed:', e));
+
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!refreshing) {
+      refreshing = true;
+      location.reload();
+    }
+  });
+}
+
+$('reloadBtn').onclick = () => {
+  if (waitingWorker) {
+    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+  } else {
+    location.reload();
+  }
+};
+
+// ===== Sound Effects (Web Audio API Chime) & Confetti =====
+function ensureAudio() {
+  if (!audio) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audio = new Ctx();
+  }
+  if (audio && audio.state === 'suspended') audio.resume().catch(() => {});
+  return audio;
+}
+
+function playTone(type = 'ok') {
+  if (!soundOn) return;
+  try {
+    const ctx = ensureAudio();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = type === 'ok' ? [523.25, 659.25, 783.99] : [300, 220];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type === 'ok' ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(freq, now + i * 0.11);
+      gain.gain.setValueAtTime(0.001, now + i * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + i * 0.11 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.11 + 0.3);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.32);
+    });
+  } catch {}
+}
+
+function launchConfetti() {
+  const colors = ['#0A8A12', '#35e04a', '#f4a914', '#004D2B', '#2ec4b6'];
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight * 0.25;
+  for (let i = 0; i < 28; i++) {
+    const el = document.createElement('span');
+    el.className = 'confetti';
+    el.style.left = cx + 'px';
+    el.style.top = cy + 'px';
+    el.style.background = colors[i % colors.length];
+    const angle = (Math.PI * 2 * i) / 28 + (Math.random() - 0.5) * 0.35;
+    const dist = 90 + Math.random() * 170;
+    el.style.setProperty('--tx', Math.cos(angle) * dist + 'px');
+    el.style.setProperty('--ty', Math.sin(angle) * dist + 140 + 'px');
+    el.style.setProperty('--rot', (Math.random() - 0.5) * 720 + 'deg');
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1900);
+  }
+}
+
+// ===== Face API Models & Camera =====
+function models() {
+  const u = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
+  return (ready ||= Promise.all(
+    ['tinyFaceDetector', 'faceLandmark68Net', 'faceRecognitionNet', 'ageGenderNet'].map((n) =>
+      faceapi.nets[n].loadFromUri(u)
+    )
+  ).catch((e) => {
+    ready = null;
+    throw e;
+  }));
+}
+
+async function camera(v) {
+  v.hidden = false;
+  v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+  await v.play();
+}
+function stop(v) {
+  v.srcObject?.getTracks().forEach((tr) => tr.stop());
+  v.srcObject = null;
+  v.hidden = true;
+}
+
+// Average of 3 good frames with live progress updates
+async function readFace(v, onProgress) {
+  const got = [];
+  for (let i = 0; i < 45 && got.length < 3; i++) {
+    if (scanCancelled) return null;
+    const r = await faceapi
+      .detectSingleFace(v, new faceapi.TinyFaceDetectorOptions())
+      .withFaceLandmarks()
+      .withAgeAndGender()
+      .withFaceDescriptor();
+    if (r) {
+      got.push(r);
+      onProgress?.(got.length, 3);
+    }
+    await new Promise((s) => setTimeout(s, 180));
+  }
+  if (got.length < 3) return null;
+  return {
+    data: Array.from(got[0].descriptor, (_, i) => got.reduce((a, r) => a + r.descriptor[i], 0) / 3),
+    gender: got[2].gender === 'male' ? 'Male' : 'Female',
+  };
+}
+
+// ===== Voice (Gemini TTS first, browser speech fallback) =====
+async function voice(type, r, text) {
+  if (!soundOn) return;
+  try {
+    const ctx = ensureAudio();
+    const { data, error } = await db.functions.invoke('speak', {
+      body: { type, admission_number: r?.admission_number },
+    });
+    if (error || !data?.audio) throw error;
+    let b = Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0));
+    if (String.fromCharCode(...b.slice(0, 4)) !== 'RIFF') {
+      const h = new DataView(new ArrayBuffer(44));
+      const w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+      w(0, 'RIFF');
+      h.setUint32(4, 36 + b.length, true);
+      w(8, 'WAVEfmt ');
+      h.setUint32(16, 16, true);
+      h.setUint16(20, 1, true);
+      h.setUint16(22, 1, true);
+      h.setUint32(24, 24000, true);
+      h.setUint32(28, 48000, true);
+      h.setUint16(32, 2, true);
+      h.setUint16(34, 16, true);
+      w(36, 'data');
+      h.setUint32(40, b.length, true);
+      b = new Uint8Array(await new Blob([h, b]).arrayBuffer());
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = await ctx.decodeAudioData(b.buffer);
+    src.connect(ctx.destination);
+    src.start();
+  } catch {
+    say(text, r?.gender);
+  }
+}
+
+function say(text, gender) {
+  if (!soundOn || !('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  const want =
+    gender === 'Male' ? /\bmale|david|daniel|george/i : /female|zira|samantha|victoria/i;
+  u.lang = 'en-GB';
+  const v = speechSynthesis.getVoices().find((x) => x.lang.startsWith('en') && want.test(x.name));
+  if (v) u.voice = v;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+
+const okSvg =
+  '<svg class="mark-svg" viewBox="0 0 80 80"><circle cx="40" cy="40" r="36"/><path d="M24 41 35 52 57 29"/></svg>';
+const badSvg =
+  '<svg class="mark-svg" viewBox="0 0 80 80"><circle cx="40" cy="40" r="36"/><path d="M28 28 52 52M52 28 28 52"/></svg>';
+
+const show = (html, bad) => {
+  $('msg').innerHTML = html;
+  $('result').classList.toggle('bad', !!bad);
+  page('result');
+};
+
+const fail = (txt) => {
+  playTone('bad');
+  show(`${badSvg}<h2>${esc(txt)}</h2><p>${esc(t('tryAgain'))}</p>`, true);
+};
+
+const where = () =>
+  new Promise((res) =>
+    navigator.geolocation
+      ? navigator.geolocation.getCurrentPosition(
+          (p) => res(p.coords),
+          () => res({}),
+          { enableHighAccuracy: true, timeout: 10000 }
+        )
+      : res({})
+  );
+
+// ===== Sign In / Sign Out Selection =====
+let action = 'in';
+const pick = (a) => {
+  action = a;
+  $('inBtn').classList.toggle('on', a === 'in');
+  $('outBtn').classList.toggle('on', a === 'out');
+};
+$('inBtn').onclick = () => pick('in');
+$('outBtn').onclick = () => pick('out');
+
+// Apply manifest shortcut query param (?action=in / ?action=out)
+const urlAction = new URLSearchParams(location.search).get('action');
+if (urlAction === 'in' || urlAction === 'out') pick(urlAction);
+
+function outcome(r) {
+  const errs = {
+    not_found: lang === 'ha' ? 'Ba a sami bayanin ka ba.' : 'Sorry, no record found.',
+    not_open: lang === 'ha' ? 'Ba a bude rajista ba tukuna.' : 'Attendance is not open yet.',
+    closed: lang === 'ha' ? 'An rufe rajistar yau.' : 'Attendance is closed.',
+    not_work_day: lang === 'ha' ? 'Yau ba ranar rajista ba ce.' : 'Today is not an attendance day.',
+    outside: lang === 'ha' ? 'Ba ka cikin makaranta ba.' : 'You are not inside the college.',
+    no_location: lang === 'ha' ? 'Da fatan za a kunna location.' : 'Please turn on your location.',
+    no_sign_in: lang === 'ha' ? 'Ba ka yi sign in ba yau.' : 'You did not sign in today.',
+  };
+  if (errs[r.result]) {
+    r.result === 'not_found'
+      ? voice('not_found', null, 'Sorry, there is no record of you in this system.')
+      : say(errs[r.result]);
+    return fail(errs[r.result]);
+  }
+  const done = r.result === 'already';
+  playTone('ok');
+  if (!done) launchConfetti();
+  show(
+    `${okSvg}<h2>${done ? t('alreadyRec') : t('recorded')}</h2><div class="info">${[
+      ['Name', r.name],
+      ['Adm. No', r.admission_number],
+      ['Department', r.department],
+      ['Date', r.day + ', ' + r.date],
+      ['Time in', time(r.time_in)],
+      ['Time out', time(r.time_out)],
+    ]
+      .map((x) => `<span>${x[0]}:</span><b>${esc(x[1])}</b>`)
+      .join('')}</div><h3 class="pill">Status: ${esc(r.status)}</h3><b>${
+      action === 'in' ? t('welcome') : t('goodbye')
+    }</b>`
+  );
+  const spoken =
+    lang === 'ha'
+      ? done
+        ? `${r.name}, an riga an yi rajistar ka.`
+        : action === 'in'
+        ? `Barka da zuwa, ${r.name}.`
+        : `Sai anjima, ${r.name}.`
+      : done
+      ? `${r.name}, you are already recorded.`
+      : action === 'in'
+      ? `Welcome, ${r.name}.`
+      : `Goodbye, ${r.name}.`;
+  voice(done ? 'already' : action, r, spoken);
+}
+
+// ===== Face Attendance =====
+function setScanProgress(msg, pct) {
+  if ($('scanStatus')) $('scanStatus').textContent = msg;
+  if ($('scanBar')) $('scanBar').style.width = pct + '%';
+}
+
+async function attend() {
+  if (busy) return;
+  busy = true;
+  scanCancelled = false;
+  if ('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(''));
+  ensureAudio();
+  try {
+    page('scanPage');
+    setScanProgress(lang === 'ha' ? 'Ana bude kamara...' : 'Opening camera...', 10);
+    await camera($('cam'));
+    setScanProgress(lang === 'ha' ? 'Ana loda tsarin gane fuska...' : 'Loading face model...', 28);
+    await models();
+    setScanProgress(lang === 'ha' ? 'Ana neman fuska...' : 'Looking for face...', 42);
+    const [f, pos] = await Promise.all([
+      readFace($('cam'), (got, total) => {
+        setScanProgress(
+          lang === 'ha' ? `An dauka (${got}/${total})... tsaya cak` : `Hold still — frame ${got}/${total}`,
+          42 + (got / total) * 42
+        );
+      }),
+      where(),
+    ]);
+    if (scanCancelled) {
+      page('home');
+      return;
+    }
+    if (!f) return fail(lang === 'ha' ? 'Ba a ga fuska ba. Nemi haske mai kyau.' : 'No face seen. Use good light.');
+    setScanProgress(lang === 'ha' ? 'Ana tabbatarwa...' : 'Verifying attendance...', 94);
+    const { data: r, error } = await db.rpc('record_face', {
+      p_face: f.data,
+      p_action: action,
+      p_lat: pos.latitude ?? null,
+      p_lng: pos.longitude ?? null,
+    });
+    if (error) throw error;
     outcome(r);
-  }catch(e){console.error(e);fail('Something went wrong. Check camera and internet.')}
-  finally{stop($('cam'));busy=false}
+  } catch (e) {
+    console.error(e);
+    if (!scanCancelled) fail('Something went wrong. Check camera and internet.');
+  } finally {
+    stop($('cam'));
+    busy = false;
+  }
 }
-$('faceBtn').onclick=attend;
 
-// fingerprint (WebAuthn): the phone checks the finger, the server checks the phone
-async function fp(body){
-  const {data,error}=await db.functions.invoke('fingerprint',{body});
-  if(error||data.error)throw new Error(data?.error||'Fingerprint server not reached.');
+$('faceBtn').onclick = attend;
+$('cancelScan').onclick = () => {
+  scanCancelled = true;
+  stop($('cam'));
+  busy = false;
+  page('home');
+};
+
+// ===== Fingerprint (WebAuthn) =====
+async function fp(body) {
+  const { data, error } = await db.functions.invoke('fingerprint', { body });
+  if (error || data?.error) throw new Error(data?.error || 'Fingerprint server not reached.');
   return data;
 }
-$('fpBtn').onclick=async()=>{
-  if(busy)return;busy=true;
-  audio||=new AudioContext();audio.resume();
-  try{
-    const {options,id}=await fp({step:'authOptions'});
-    const response=await SimpleWebAuthnBrowser.startAuthentication({optionsJSON:options});
-    const pos=await where();
-    outcome(await fp({step:'authVerify',id,response,action,lat:pos.latitude??null,lng:pos.longitude??null}));
-  }catch(e){console.error(e);fail(e.name==='NotAllowedError'?'Fingerprint cancelled or not registered on this phone.':esc(e.message))}
-  finally{busy=false}
-};
-$('fpReg').onclick=async()=>{
-  const admission_number=prompt('Admission number')?.trim(),code=admission_number&&prompt('Code from admin')?.trim();
-  if(!code)return;
-  try{
-    const {options,id}=await fp({step:'regOptions',admission_number,code});
-    const response=await SimpleWebAuthnBrowser.startRegistration({optionsJSON:options});
-    await fp({step:'regVerify',id,response});alert('Fingerprint registered on this phone.');
-  }catch(e){alert(e.message)}
+
+$('fpBtn').onclick = async () => {
+  if (busy) return;
+  busy = true;
+  ensureAudio();
+  try {
+    toast(lang === 'ha' ? 'Sanya yatsanka...' : 'Touch fingerprint sensor...');
+    const { options, id } = await fp({ step: 'authOptions' });
+    const response = await SimpleWebAuthnBrowser.startAuthentication({ optionsJSON: options });
+    const pos = await where();
+    outcome(
+      await fp({
+        step: 'authVerify',
+        id,
+        response,
+        action,
+        lat: pos.latitude ?? null,
+        lng: pos.longitude ?? null,
+      })
+    );
+  } catch (e) {
+    console.error(e);
+    fail(
+      e.name === 'NotAllowedError'
+        ? 'Fingerprint cancelled or not registered on this phone.'
+        : e.message
+    );
+  } finally {
+    busy = false;
+  }
 };
 
-// admin
-function page(p){
-  ['home','scanPage','result','login','dash','reg','rec','set'].forEach(x=>$(x).hidden=x!==p);
-  const a=['dash','reg','rec','set'].includes(p);$('nav').hidden=!a;if(!a)stop($('rcam'));
-  document.querySelectorAll('[data-t]').forEach(b=>b.classList.toggle('on',b.dataset.t===p));scrollTo(0,0);
-}
-async function isAdmin(){const {data}=await db.auth.getSession();if(!data.session)return false;return (await db.rpc('is_admin')).data===true}
-async function refreshBtn(){$('adminBtn').hidden=!await isAdmin()}
-refreshBtn();
-let taps=0;$('logo').onclick=()=>{if(++taps>=5){taps=0;page('login')}};
-if(location.hash==='#admin')page('login');
-document.querySelectorAll('.back').forEach(b=>b.onclick=()=>page('home'));
-const must=({data,error})=>{if(error){alert(error.message);throw error}return data};
-$('loginBtn').onclick=async()=>{
-  must(await db.auth.signInWithPassword({email:$('em').value.trim(),password:$('pw').value}));
-  $('pw').value='';
-  if(!await isAdmin()){await db.auth.signOut();return alert('You are not an admin.')}
-  refreshBtn();open_()
+$('fpReg').onclick = () => {
+  $('fpAdmInput').value = '';
+  $('fpCodeInput').value = '';
+  openModal('fpRegModal');
 };
-async function open_(){page('dash');$('day').value=today();await Promise.all([records(),students(),settings()])}
-$('adminBtn').onclick=open_;
-$('logout').onclick=async()=>{await db.auth.signOut();refreshBtn();page('home')};
-document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>b.dataset.t==='dash'?open_():page(b.dataset.t));
-document.querySelectorAll('.adm').forEach(b=>b.onclick=open_);
-async function records(){
-  const s=must(await db.from('students').select('id,full_name,admission_number,department').eq('active',true).order('full_name'));
-  const a=must(await db.from('attendance').select('*').eq('date',$('day').value));
-  rows=s.map(x=>{const r=a.find(y=>y.student_id===x.id)||{};return [x.full_name,x.admission_number,x.department,$('day').value,new Date($('day').value).toLocaleDateString('en-GB',{weekday:'long'}),time(r.time_in),time(r.time_out),r.status||'Absent',r.method_in||'-']});
-  const n=t=>rows.filter(r=>r[7]===t).length;
-  if($('day').value===today()){
-    $('counts').innerHTML=[['Total',rows.length,'var(--g)'],['Early',n('Early'),'#12a321'],['Late',n('Late'),'#b96f00'],['Absent',n('Absent'),'var(--r)']].map(x=>`<div class="stat" style="background:${x[2]}">${x[0]}<b>${x[1]}</b></div>`).join('');
-    $('recent').innerHTML=a.sort((x,y)=>y.time_in.localeCompare(x.time_in)).slice(0,5).map(y=>`<div class="item"><span>${esc(s.find(x=>x.id===y.student_id)?.full_name)}</span><span>${time(y.time_in)}</span></div>`).join('')||'No attendance yet today.';
+
+$('fpRegSubmit').onclick = async () => {
+  const admission_number = $('fpAdmInput').value.trim();
+  const code = $('fpCodeInput').value.trim();
+  if (!admission_number || !code) return toast('Enter both admission number and code.', 'bad');
+  $('fpRegSubmit').disabled = true;
+  try {
+    const { options, id } = await fp({ step: 'regOptions', admission_number, code });
+    const response = await SimpleWebAuthnBrowser.startRegistration({ optionsJSON: options });
+    await fp({ step: 'regVerify', id, response });
+    closeModal('fpRegModal');
+    playTone('ok');
+    toast('Fingerprint registered on this phone!', 'ok');
+  } catch (e) {
+    playTone('bad');
+    toast(e.message || 'Fingerprint registration failed.', 'bad');
+  } finally {
+    $('fpRegSubmit').disabled = false;
   }
+};
+
+// ===== Page Router with Smooth Enter Animation =====
+function page(p) {
+  ['home', 'scanPage', 'result', 'login', 'dash', 'reg', 'rec', 'set'].forEach((x) => {
+    const el = $(x);
+    const active = x === p;
+    el.hidden = !active;
+    if (active) {
+      el.classList.remove('page-in');
+      void el.offsetWidth;
+      el.classList.add('page-in');
+    }
+  });
+  const a = ['dash', 'reg', 'rec', 'set'].includes(p);
+  $('nav').hidden = !a;
+  if (!a) stop($('rcam'));
+  document.querySelectorAll('[data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === p));
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+// ===== Admin Auth & Navigation =====
+async function isAdmin() {
+  const { data } = await db.auth.getSession();
+  if (!data.session) return false;
+  return (await db.rpc('is_admin')).data === true;
+}
+async function refreshBtn() {
+  $('adminBtn').hidden = !(await isAdmin());
+}
+refreshBtn();
+
+let taps = 0;
+let tapTimer = null;
+$('logo').onclick = () => {
+  clearTimeout(tapTimer);
+  tapTimer = setTimeout(() => (taps = 0), 2500);
+  if (++taps >= 5) {
+    taps = 0;
+    page('login');
+  }
+};
+if (location.hash === '#admin') page('login');
+document.querySelectorAll('.back').forEach((b) => (b.onclick = () => page('home')));
+
+const must = ({ data, error }) => {
+  if (error) {
+    toast(error.message || 'Request failed', 'bad');
+    throw error;
+  }
+  return data;
+};
+
+$('loginBtn').onclick = async () => {
+  const email = $('em').value.trim();
+  const password = $('pw').value;
+  if (!email || !password) return toast('Enter email and password.', 'bad');
+  $('loginBtn').disabled = true;
+  try {
+    must(await db.auth.signInWithPassword({ email, password }));
+    $('pw').value = '';
+    if (!(await isAdmin())) {
+      await db.auth.signOut();
+      return toast('You are not an admin.', 'bad');
+    }
+    refreshBtn();
+    toast('Welcome back, Admin!', 'ok');
+    open_();
+  } catch {
+  } finally {
+    $('loginBtn').disabled = false;
+  }
+};
+
+async function open_() {
+  page('dash');
+  if (!$('day').value) $('day').value = today();
+  await Promise.all([records(), students(), settings()]);
+}
+
+$('adminBtn').onclick = open_;
+$('dashRecBtn').onclick = () => page('rec');
+$('dashRegBtn').onclick = () => page('reg');
+$('logout').onclick = async () => {
+  await db.auth.signOut();
+  refreshBtn();
+  toast('Signed out.');
+  page('home');
+};
+document.querySelectorAll('[data-t]').forEach(
+  (b) => (b.onclick = () => (b.dataset.t === 'dash' ? open_() : page(b.dataset.t)))
+);
+document.querySelectorAll('.adm').forEach((b) => (b.onclick = open_));
+
+// ===== Animated Counter & SVG Donut Chart =====
+function animateNum(el, target) {
+  const duration = 550;
+  const start = performance.now();
+  const step = (now) => {
+    const p = Math.min((now - start) / duration, 1);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = Math.round(eased * target);
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function updateDonut(total, early, late, absent) {
+  const safe = total || 1;
+  const pEarly = (early / safe) * 100;
+  const pLate = (late / safe) * 100;
+  const pAbsent = (absent / safe) * 100;
+  const presentPct = total ? Math.round(((early + late) / total) * 100) : 0;
+
+  $('ratePct').textContent = presentPct + '%';
+  $('arcEarly').setAttribute('stroke-dasharray', `${pEarly} ${100 - pEarly}`);
+  $('arcEarly').setAttribute('stroke-dashoffset', '0');
+  $('arcLate').setAttribute('stroke-dasharray', `${pLate} ${100 - pLate}`);
+  $('arcLate').setAttribute('stroke-dashoffset', String(-pEarly));
+  $('arcAbsent').setAttribute('stroke-dasharray', `${pAbsent} ${100 - pAbsent}`);
+  $('arcAbsent').setAttribute('stroke-dashoffset', String(-(pEarly + pLate)));
+
+  $('donutLegend').innerHTML = [
+    ['Early', early, pEarly, '#0A8A12'],
+    ['Late', late, pLate, '#d98200'],
+    ['Absent', absent, pAbsent, '#c91c1c'],
+  ]
+    .map(
+      ([label, count, pct, color]) =>
+        `<div class="leg-row"><span class="leg-dot" style="background:${color}"></span><span style="min-width:52px">${label}</span><div class="leg-bar"><i style="background:${color};width:${pct.toFixed(1)}%"></i></div><b>${count}</b></div>`
+    )
+    .join('');
+}
+
+// ===== Records, Filters, Manual Override & Print/CSV =====
+async function records() {
+  const dayVal = $('day').value || today();
+  const s = must(
+    await db
+      .from('students')
+      .select('id,full_name,admission_number,department')
+      .eq('active', true)
+      .order('full_name')
+  );
+  const a = must(await db.from('attendance').select('*').eq('date', dayVal));
+  rawAttendance = a;
+
+  const dayLabel = new Date(dayVal + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long' });
+  rows = s.map((x) => {
+    const r = a.find((y) => y.student_id === x.id) || {};
+    return {
+      id: x.id,
+      name: x.full_name,
+      adm: x.admission_number,
+      dep: x.department,
+      date: dayVal,
+      day: dayLabel,
+      time_in: r.time_in || null,
+      time_out: r.time_out || null,
+      inStr: time(r.time_in),
+      outStr: time(r.time_out),
+      status: r.status || 'Absent',
+      method: r.method_in || '-',
+      note: r.note || '',
+      attId: r.id || null,
+    };
+  });
+
+  const cnt = (st) => rows.filter((r) => r.status === st).length;
+  const early = cnt('Early');
+  const late = cnt('Late');
+  const absent = cnt('Absent');
+
+  if (dayVal === today()) {
+    updateDonut(rows.length, early, late, absent);
+    $('counts').innerHTML = [
+      ['Total', rows.length, 'var(--n)'],
+      ['Early', early, '#0A8A12'],
+      ['Late', late, '#b96f00'],
+      ['Absent', absent, 'var(--r)'],
+    ]
+      .map(
+        ([lbl, val, bg], i) =>
+          `<div class="stat" style="background:${bg}">${lbl}<b id="statN${i}">0</b></div>`
+      )
+      .join('');
+    [rows.length, early, late, absent].forEach((val, i) => animateNum($('statN' + i), val));
+
+    const recentList = [...a]
+      .sort((x, y) => String(y.time_in || '').localeCompare(String(x.time_in || '')))
+      .slice(0, 6);
+    $('recentCount').textContent = a.length + ' total';
+    $('recent').innerHTML =
+      recentList
+        .map((y) => {
+          const stu = s.find((x) => x.id === y.student_id);
+          return `<div class="item" style="margin:0"><span><b>${esc(stu?.full_name || 'Student')}</b><span class="method-badge">${esc(y.method_in || 'Face')}</span></span><span>${time(y.time_in)} <span class="tag ${esc(y.status)}">${esc(y.status)}</span></span></div>`;
+        })
+        .join('') || '<p style="text-align:center;color:#5b7763;padding:8px">No attendance recorded yet today.</p>';
+  }
+
+  // Update status filter chip counts
+  const chipCounts = { All: rows.length, Early: early, Late: late, Absent: absent };
+  document.querySelectorAll('#statusChips .chip').forEach((c) => {
+    const st = c.dataset.s;
+    c.textContent = `${st} (${chipCounts[st] ?? 0})`;
+  });
+
+  if ($('printMeta')) {
+    $('printMeta').textContent = `Date: ${dayLabel}, ${dayVal} • Total: ${rows.length} • Early: ${early} • Late: ${late} • Absent: ${absent}`;
+  }
+
   draw();
 }
-const head=['Name','Number','Department','Date','Day','In','Out','Status','Method'];
-function draw(){const q=$('find').value.toLowerCase();$('recT').innerHTML=rows.filter(r=>(r[0]+r[1]).toLowerCase().includes(q)).map(r=>`<div class="item"><span><b>${esc(r[0])}</b><br>${esc(r[1])}</span><span>${r[5]} to ${r[6]}<br><span class="tag ${r[7]}">${r[7]}</span></span></div>`).join('')||'No students found.'}
-$('day').onchange=records;$('find').oninput=draw;
-$('csv').onclick=()=>{
-  const cell=c=>`"${String(c).replace(/^[=+\-@](?=.)/,"'$&").replace(/"/g,'""')}"`;
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+[head,...rows].map(r=>r.map(cell).join(',')).join('\n')],{type:'text/csv'}));a.download=`attendance-${$('day').value}.csv`;a.click();
-};
 
-async function students(){
-  const d=must(await db.from('departments').select('name').order('name'));
-  $('deps').textContent=d.map(x=>x.name).join(', ');
-  $('dep').innerHTML=d.map(x=>`<option>${esc(x.name)}</option>`).join('');
-  const s=must(await db.from('students').select('id,full_name,admission_number,active').order('full_name'));
-  $('stuT').innerHTML=s.map(x=>`<tr><td>${esc(x.full_name)}<br>${esc(x.admission_number)}</td><td><button data-id="${x.id}" data-a="${x.active}">${x.active?'Disable':'Enable'}</button> <button data-id="${x.id}" data-del="1">Delete</button> <button data-id="${x.id}" data-fp="1">Fingerprint code</button></td></tr>`).join('');
+function getFilteredRows() {
+  const q = $('find').value.trim().toLowerCase();
+  const dep = $('recDep').value;
+  return rows.filter(
+    (r) =>
+      (!q || (r.name + ' ' + r.adm).toLowerCase().includes(q)) &&
+      (!dep || r.dep === dep) &&
+      (statusFilter === 'All' || r.status === statusFilter)
+  );
 }
-$('stuT').onclick=async e=>{
-  const {id,a,del}=e.target.dataset;if(!id)return;
-  if(e.target.dataset.fp){try{const {code}=await fp({step:'code',student_id:id});alert('Code: '+code+'\nValid for 30 minutes. The student enters it on their own phone.')}catch(x){alert(x.message)}return}
-  if(del){if(!confirm('Delete this student and all attendance?'))return;must(await db.from('students').delete().eq('id',id))}
-  else must(await db.from('students').update({active:a!=='true'}).eq('id',id));
-  students();records();
-};
-$('addDep').onclick=async()=>{const name=$('newDep').value.trim();if(!name)return;must(await db.from('departments').insert({name}));$('newDep').value='';students()};
-$('scan').onclick=async()=>{
-  $('scan').disabled=true;face=null;$('scan').textContent='Look at the camera…';
-  try{await camera($('rcam'));await models();face=await readFace($('rcam'));if(face)$('sex').value=face.gender}
-  catch(e){console.error(e)}
-  stop($('rcam'));$('scan').disabled=false;$('scan').textContent=face?'Face captured. Capture again':'Failed. Capture again';
-};
-$('save').onclick=async()=>{
-  const v={admission_number:$('adm').value.trim(),full_name:$('nm').value.trim(),department:$('dep').value,level:$('lvl').value.trim(),phone:$('ph').value.trim(),gender:$('sex').value,consent:$('ok').checked};
-  if(!v.admission_number||!v.full_name||!v.gender||!face||!v.consent)return alert('Fill number, name and gender, scan the face and tick the consent box.');
-  must(await db.from('students').upsert({...v,face_data:face.data},{onConflict:'admission_number'}));
-  alert('Saved');lastAdm=v.admission_number;face=null;['adm','nm','lvl','ph','sex'].forEach(i=>$(i).value='');$('ok').checked=false;$('scan').textContent='Capture Face';students();records();
-};
 
-const keys=['start_time','late_time','closing_time','radius_m'];
-async function settings(){
-  const s=must(await db.from('settings').select('*').single());keys.forEach(k=>$(k).value=String(s[k]).slice(0,k==='radius_m'?9:5));
-  $('lat').value=s.latitude??'';$('lng').value=s.longitude??'';$('loc').textContent=s.latitude==null?'Location check is off.':'Location check is on.';
+function draw() {
+  const list = getFilteredRows();
+  $('recT').innerHTML =
+    list
+      .map(
+        (r) =>
+          `<div class="item rec-item" data-sid="${r.id}"><span><b>${esc(r.name)}</b><br><small style="color:#486f54">${esc(r.adm)} • ${esc(r.dep)}</small>${r.note ? `<br><small style="color:#7d5d00">Note: ${esc(r.note)}</small>` : ''}</span><span>${r.inStr} to ${r.outStr}<br><span class="tag ${esc(r.status)}">${esc(r.status)}</span>${r.method !== '-' ? `<span class="method-badge">${esc(r.method)}</span>` : ''}</span></div>`
+      )
+      .join('') || '<p style="text-align:center;color:#5b7763;padding:12px">No students match this filter.</p>';
 }
-$('gps').onclick=async()=>{const p=await where();if(!p.latitude)return alert('Turn on location.');$('lat').value=p.latitude;$('lng').value=p.longitude;$('loc').textContent='Location captured. Press Save.'};
-$('noloc').onclick=()=>{$('lat').value=$('lng').value='';$('loc').textContent='Press Save to turn it off.'};
-$('saveSet').onclick=async()=>{
-  const a=$('lat').value,o=$('lng').value;
-  if(!a!==!o||Math.abs(a)>90||Math.abs(o)>180)return alert('Enter a correct latitude and longitude.');
-  must(await db.from('settings').update({...Object.fromEntries(keys.map(k=>[k,$(k).value])),latitude:a?+a:null,longitude:o?+o:null}).eq('id',1));alert('Saved');settings();
+
+$('day').onchange = records;
+$('find').oninput = draw;
+$('recDep').onchange = draw;
+
+$('statusChips').onclick = (e) => {
+  const chip = e.target.closest('.chip');
+  if (!chip) return;
+  statusFilter = chip.dataset.s;
+  document.querySelectorAll('#statusChips .chip').forEach((c) => c.classList.toggle('on', c === chip));
+  draw();
 };
 
-let lastAdm='';
-$('filter').onclick=records;
-$('capFp').onclick=async()=>{
-  const number=$('adm').value.trim()||lastAdm;
-  if(!number)return alert('Register the student first.');
-  const {data}=await db.from('students').select('id').eq('admission_number',number).maybeSingle();
-  if(!data)return alert('Register the student first.');
-  try{const {code}=await fp({step:'code',student_id:data.id});alert('Admission number: '+number+'\nCode: '+code+'\nThe student enters these on their own phone.')}catch(e){alert(e.message)}
+// Tap student record row -> Manual Override Modal
+$('recT').onclick = (e) => {
+  const item = e.target.closest('.rec-item');
+  if (!item) return;
+  const r = rows.find((x) => x.id === item.dataset.sid);
+  if (!r) return;
+  selectedMarkStudent = r;
+  $('markTitle').textContent = r.name;
+  $('markSub').textContent = `${r.adm} • ${r.date} • Current: ${r.status}`;
+  $('markNote').value = r.note || '';
+  openModal('markModal');
+};
+
+async function applyManualMark(status, actionType) {
+  if (!selectedMarkStudent) return;
+  const r = selectedMarkStudent;
+  const note = $('markNote').value.trim() || null;
+  try {
+    if (actionType === 'clear') {
+      if (r.attId) {
+        must(await db.from('attendance').delete().eq('id', r.attId));
+      }
+      toast(`${r.name} marked Absent.`, 'ok');
+    } else if (actionType === 'out') {
+      if (!r.attId) {
+        return toast('Student must sign in before signing out.', 'bad');
+      }
+      must(
+        await db
+          .from('attendance')
+          .update({ time_out: new Date().toISOString(), method_out: 'Manual', note })
+          .eq('id', r.attId)
+      );
+      toast(`${r.name} signed out.`, 'ok');
+    } else {
+      const payload = {
+        student_id: r.id,
+        date: r.date,
+        status,
+        method_in: 'Manual',
+        note,
+        time_in: r.time_in || new Date().toISOString(),
+      };
+      must(await db.from('attendance').upsert(payload, { onConflict: 'student_id,date' }));
+      toast(`${r.name} marked ${status}!`, 'ok');
+    }
+    closeModal('markModal');
+    await records();
+  } catch {}
+}
+
+$('markEarlyBtn').onclick = () => applyManualMark('Early', 'in');
+$('markLateBtn').onclick = () => applyManualMark('Late', 'in');
+$('markOutBtn').onclick = () => applyManualMark(null, 'out');
+$('markClearBtn').onclick = () => applyManualMark(null, 'clear');
+
+const head = ['Name', 'Number', 'Department', 'Date', 'Day', 'In', 'Out', 'Status', 'Method', 'Note'];
+$('csv').onclick = () => {
+  const list = getFilteredRows();
+  const cell = (c) => `"${String(c ?? '').replace(/^[=+\-@](?=.)/, "'$&").replace(/"/g, '""')}"`;
+  const csvData = [
+    head,
+    ...list.map((r) => [r.name, r.adm, r.dep, r.date, r.day, r.inStr, r.outStr, r.status, r.method, r.note]),
+  ]
+    .map((r) => r.map(cell).join(','))
+    .join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + csvData], { type: 'text/csv' }));
+  a.download = `attendance-${$('day').value || today()}.csv`;
+  a.click();
+  toast('CSV exported!', 'ok');
+};
+
+$('printBtn').onclick = () => {
+  window.print();
+};
+
+// ===== Students & Departments Management =====
+let cachedDeps = [];
+
+async function students() {
+  const d = must(await db.from('departments').select('id,name').order('name'));
+  cachedDeps = d;
+  $('deps').innerHTML = d
+    .map(
+      (x) =>
+        `<span class="dep-chip">${esc(x.name)}<button data-dep-id="${x.id}" data-dep-name="${esc(x.name)}" title="Remove">×</button></span>`
+    )
+    .join('');
+
+  const depOpts = d.map((x) => `<option>${esc(x.name)}</option>`).join('');
+  $('dep').innerHTML = depOpts;
+  $('edDep').innerHTML = depOpts;
+  const curFilterDep = $('recDep').value;
+  $('recDep').innerHTML = `<option value="">All Departments</option>` + depOpts;
+  $('recDep').value = curFilterDep;
+
+  const s = must(
+    await db
+      .from('students')
+      .select('id,full_name,admission_number,department,gender,level,phone,active')
+      .order('full_name')
+  );
+  rawStudents = s;
+  renderStudents();
+}
+
+function renderStudents() {
+  const q = $('stuFind').value.trim().toLowerCase();
+  const list = rawStudents.filter(
+    (x) => !q || (x.full_name + ' ' + x.admission_number + ' ' + x.department).toLowerCase().includes(q)
+  );
+  $('stuCount').textContent = rawStudents.length;
+  $('stuT').innerHTML =
+    list
+      .map(
+        (x) =>
+          `<div class="stu-card ${x.active ? '' : 'off'}"><div class="stu-top"><div><b>${esc(x.full_name)}</b><br><small style="color:#486f54">${esc(x.admission_number)} • ${esc(x.department)}${x.level ? ' • ' + esc(x.level) : ''}</small></div><span class="tag ${x.active ? '' : 'Absent'}">${x.active ? 'Active' : 'Disabled'}</span></div><div class="stu-actions"><button class="btn-muted" data-id="${x.id}" data-edit="1">Edit</button><button class="btn-muted" data-id="${x.id}" data-fp="1">FP Code</button><button class="btn-muted" data-id="${x.id}" data-a="${x.active}">${x.active ? 'Disable' : 'Enable'}</button><button class="btn-danger" data-id="${x.id}" data-del="1">Delete</button></div></div>`
+      )
+      .join('') || '<p style="text-align:center;color:#5b7763;padding:12px">No students found.</p>';
+}
+
+$('stuFind').oninput = renderStudents;
+
+function showCodeModal(code, adm) {
+  $('codeSub').textContent = adm ? `Admission No: ${adm}` : '';
+  $('codeVal').textContent = code;
+  openModal('codeModal');
+}
+
+$('copyCodeBtn').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('codeVal').textContent);
+    toast('Code copied to clipboard!', 'ok');
+  } catch {
+    toast('Select and copy the code manually.');
+  }
+};
+
+$('stuT').onclick = async (e) => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  const { id, a, del, fp: isFp, edit } = btn.dataset;
+  if (!id) return;
+  const stu = rawStudents.find((x) => x.id === id);
+
+  if (edit && stu) {
+    editingStudentId = id;
+    $('edNm').value = stu.full_name;
+    $('edDep').value = stu.department;
+    $('edSex').value = stu.gender;
+    $('edLvl').value = stu.level || '';
+    $('edPh').value = stu.phone || '';
+    openModal('editModal');
+    return;
+  }
+
+  if (isFp) {
+    try {
+      const { code } = await fp({ step: 'code', student_id: id });
+      showCodeModal(code, stu?.admission_number);
+    } catch (x) {
+      toast(x.message, 'bad');
+    }
+    return;
+  }
+
+  if (del) {
+    const ok = await askConfirm(
+      `Delete ${stu?.full_name || 'this student'} and all their attendance records?`,
+      'Delete Student'
+    );
+    if (!ok) return;
+    must(await db.from('students').delete().eq('id', id));
+    toast('Student deleted.', 'ok');
+  } else {
+    must(await db.from('students').update({ active: a !== 'true' }).eq('id', id));
+    toast(a === 'true' ? 'Student disabled.' : 'Student enabled.', 'ok');
+  }
+  students();
+  records();
+};
+
+$('editSaveBtn').onclick = async () => {
+  if (!editingStudentId) return;
+  const full_name = $('edNm').value.trim();
+  if (!full_name) return toast('Name cannot be empty.', 'bad');
+  try {
+    must(
+      await db
+        .from('students')
+        .update({
+          full_name,
+          department: $('edDep').value,
+          gender: $('edSex').value,
+          level: $('edLvl').value.trim(),
+          phone: $('edPh').value.trim(),
+        })
+        .eq('id', editingStudentId)
+    );
+    closeModal('editModal');
+    toast('Student updated!', 'ok');
+    students();
+    records();
+  } catch {}
+};
+
+$('deps').onclick = async (e) => {
+  const btn = e.target.closest('button[data-dep-id]');
+  if (!btn) return;
+  const ok = await askConfirm(`Remove department "${btn.dataset.depName}"?`, 'Remove Department');
+  if (!ok) return;
+  try {
+    must(await db.from('departments').delete().eq('id', btn.dataset.depId));
+    toast('Department removed.', 'ok');
+    students();
+  } catch {}
+};
+
+$('addDep').onclick = async () => {
+  const name = $('newDep').value.trim();
+  if (!name) return;
+  try {
+    must(await db.from('departments').insert({ name }));
+    $('newDep').value = '';
+    toast('Department added!', 'ok');
+    students();
+  } catch {}
+};
+
+$('scan').onclick = async () => {
+  $('scan').disabled = true;
+  scanCancelled = false;
+  face = null;
+  $('faceBadge').hidden = false;
+  $('faceBadge').classList.remove('done');
+  $('faceBadge').textContent = 'Opening camera...';
+  $('scan').textContent = 'Scanning...';
+  try {
+    await camera($('rcam'));
+    await models();
+    $('faceBadge').textContent = 'Look at the camera...';
+    face = await readFace($('rcam'), (got, total) => {
+      $('faceBadge').textContent = `Captured frame ${got}/${total}...`;
+    });
+    if (face) {
+      $('sex').value = face.gender;
+      $('faceBadge').classList.add('done');
+      $('faceBadge').textContent = '✓ Face captured successfully!';
+      playTone('ok');
+    } else {
+      $('faceBadge').textContent = 'No face detected. Try better lighting.';
+    }
+  } catch (e) {
+    console.error(e);
+    $('faceBadge').textContent = 'Camera error. Check permissions.';
+  }
+  stop($('rcam'));
+  $('scan').disabled = false;
+  $('scan').textContent = face ? 'Re-capture Face' : 'Capture Face';
+};
+
+$('save').onclick = async () => {
+  const v = {
+    admission_number: $('adm').value.trim(),
+    full_name: $('nm').value.trim(),
+    department: $('dep').value,
+    level: $('lvl').value.trim(),
+    phone: $('ph').value.trim(),
+    gender: $('sex').value,
+    consent: $('ok').checked,
+  };
+  if (!v.admission_number || !v.full_name || !v.gender || !face || !v.consent) {
+    return toast('Fill name, number, gender, capture face & tick consent.', 'bad');
+  }
+  try {
+    must(await db.from('students').upsert({ ...v, face_data: face.data }, { onConflict: 'admission_number' }));
+    playTone('ok');
+    toast('Student registered!', 'ok');
+    lastAdm = v.admission_number;
+    face = null;
+    ['adm', 'nm', 'lvl', 'ph', 'sex'].forEach((i) => ($(i).value = ''));
+    $('ok').checked = false;
+    $('faceBadge').hidden = true;
+    $('scan').textContent = 'Capture Face';
+    students();
+    records();
+  } catch {}
+};
+
+$('capFp').onclick = async () => {
+  const number = $('adm').value.trim() || lastAdm;
+  if (!number) return toast('Register the student first.', 'bad');
+  const { data } = await db
+    .from('students')
+    .select('id')
+    .eq('admission_number', number)
+    .maybeSingle();
+  if (!data) return toast('Register the student first.', 'bad');
+  try {
+    const { code } = await fp({ step: 'code', student_id: data.id });
+    showCodeModal(code, number);
+  } catch (e) {
+    toast(e.message, 'bad');
+  }
+};
+
+// ===== Settings (Times, Work Days, Face Threshold, GPS) =====
+const keys = ['start_time', 'late_time', 'closing_time', 'radius_m'];
+const DAY_NAMES = [
+  [1, 'Mon'],
+  [2, 'Tue'],
+  [3, 'Wed'],
+  [4, 'Thu'],
+  [5, 'Fri'],
+  [6, 'Sat'],
+  [7, 'Sun'],
+];
+
+function renderWorkDays() {
+  $('workDaysGrid').innerHTML = DAY_NAMES.map(
+    ([num, label]) =>
+      `<button type="button" class="day-btn ${activeWorkDays.includes(num) ? 'on' : ''}" data-day="${num}">${label}</button>`
+  ).join('');
+}
+
+$('workDaysGrid').onclick = (e) => {
+  const btn = e.target.closest('.day-btn');
+  if (!btn) return;
+  const d = Number(btn.dataset.day);
+  if (activeWorkDays.includes(d)) {
+    if (activeWorkDays.length === 1) return toast('Keep at least one attendance day.', 'bad');
+    activeWorkDays = activeWorkDays.filter((x) => x !== d);
+  } else {
+    activeWorkDays = [...activeWorkDays, d].sort((a, b) => a - b);
+  }
+  renderWorkDays();
+};
+
+$('face_threshold').oninput = () => {
+  $('threshVal').textContent = Number($('face_threshold').value).toFixed(2);
+};
+
+async function settings() {
+  const s = must(await db.from('settings').select('*').single());
+  keys.forEach((k) => ($(k).value = String(s[k]).slice(0, k === 'radius_m' ? 9 : 5)));
+  $('lat').value = s.latitude ?? '';
+  $('lng').value = s.longitude ?? '';
+  $('loc').textContent =
+    s.latitude == null ? 'Location check is currently off.' : 'Location check is active.';
+  activeWorkDays = Array.isArray(s.work_days) && s.work_days.length ? s.work_days : [1, 2, 3, 4, 5];
+  renderWorkDays();
+  const thr = s.face_threshold ?? 0.5;
+  $('face_threshold').value = thr;
+  $('threshVal').textContent = Number(thr).toFixed(2);
+}
+
+$('gps').onclick = async () => {
+  const p = await where();
+  if (!p.latitude) return toast('Turn on device location.', 'bad');
+  $('lat').value = p.latitude;
+  $('lng').value = p.longitude;
+  $('loc').textContent = 'Location captured. Press Save Settings.';
+  toast('GPS coordinates captured!', 'ok');
+};
+
+$('noloc').onclick = () => {
+  $('lat').value = $('lng').value = '';
+  $('loc').textContent = 'Press Save Settings to turn location check off.';
+};
+
+$('saveSet').onclick = async () => {
+  const a = $('lat').value;
+  const o = $('lng').value;
+  if (!a !== !o || Math.abs(Number(a)) > 90 || Math.abs(Number(o)) > 180) {
+    return toast('Enter a valid latitude and longitude.', 'bad');
+  }
+  try {
+    must(
+      await db
+        .from('settings')
+        .update({
+          ...Object.fromEntries(keys.map((k) => [k, $(k).value])),
+          latitude: a ? +a : null,
+          longitude: o ? +o : null,
+          work_days: activeWorkDays,
+          face_threshold: +$('face_threshold').value,
+        })
+        .eq('id', 1)
+    );
+    playTone('ok');
+    toast('Settings saved!', 'ok');
+    settings();
+  } catch {}
 };
