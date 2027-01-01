@@ -52,6 +52,9 @@ const I18N = {
     welcome: 'Welcome to ZACAST!',
     goodbye: 'Goodbye!',
     tryAgain: 'Please try again or contact the admin.',
+    logout: 'Log Out',
+    attendanceScreen: 'Student Attendance',
+    logoutReturn: 'Log Out to Student Attendance',
   },
   ha: {
     installShort: 'Saka App',
@@ -75,6 +78,9 @@ const I18N = {
     welcome: 'Barka da zuwa ZACAST!',
     goodbye: 'Sai anjima!',
     tryAgain: 'Da fatan za a sake gwadawa ko a tuntubi admin.',
+    logout: 'Fita',
+    attendanceScreen: 'Wurin Halartar Dalibai',
+    logoutReturn: 'Fita (Koma Wurin Dalibai)',
   },
 };
 
@@ -144,7 +150,7 @@ setInterval(updateClock, 1000);
 // ===== Button Ripple Micro-Interaction =====
 document.addEventListener('pointerdown', (e) => {
   const btn = e.target.closest('button');
-  if (!btn || btn.disabled) return;
+  if (!btn || btn.disabled || btn.classList.contains('logo-btn')) return;
   const r = btn.getBoundingClientRect();
   const s = Math.max(r.width, r.height);
   const el = document.createElement('span');
@@ -700,11 +706,21 @@ refreshBtn();
 let taps = 0;
 let tapTimer = null;
 $('logo').onclick = () => {
+  const logoEl = $('logo');
+  logoEl.classList.remove('tapped');
+  void logoEl.offsetWidth;
+  logoEl.classList.add('tapped');
   clearTimeout(tapTimer);
   tapTimer = setTimeout(() => (taps = 0), 2500);
-  if (++taps >= 5) {
+  taps++;
+  if (taps >= 5) {
     taps = 0;
+    clearTimeout(tapTimer);
+    playTone('ok');
     page('login');
+  } else if (taps >= 2) {
+    const left = 5 - taps;
+    toast(lang === 'ha' ? `Saura taba ${left} don bude Admin` : `${left} more taps for Admin`);
   }
 };
 if (location.hash === '#admin') page('login');
@@ -739,21 +755,47 @@ $('loginBtn').onclick = async () => {
   }
 };
 
+['em', 'pw'].forEach((id) => {
+  $(id).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('loginBtn').click();
+  });
+});
+
 async function open_() {
   page('dash');
   if (!$('day').value) $('day').value = today();
   await Promise.all([records(), students(), settings()]);
 }
 
+async function doLogout() {
+  const btns = document.querySelectorAll('.logout-act');
+  btns.forEach((b) => (b.disabled = true));
+  try {
+    await db.auth.signOut();
+  } finally {
+    rows = [];
+    rawStudents = [];
+    rawAttendance = [];
+    selectedMarkStudent = null;
+    editingStudentId = null;
+    document.querySelectorAll('.modal-bg').forEach((m) => (m.hidden = true));
+    $('adminBtn').hidden = true;
+    await refreshBtn();
+    btns.forEach((b) => (b.disabled = false));
+    toast(
+      lang === 'ha'
+        ? 'An fita — an dawo wurin halartar dalibai.'
+        : 'Logged out — back to Student Attendance.',
+      'ok'
+    );
+    page('home');
+  }
+}
+
 $('adminBtn').onclick = open_;
 $('dashRecBtn').onclick = () => page('rec');
 $('dashRegBtn').onclick = () => page('reg');
-$('logout').onclick = async () => {
-  await db.auth.signOut();
-  refreshBtn();
-  toast('Signed out.');
-  page('home');
-};
+document.querySelectorAll('.logout-act').forEach((b) => (b.onclick = doLogout));
 document.querySelectorAll('[data-t]').forEach(
   (b) => (b.onclick = () => (b.dataset.t === 'dash' ? open_() : page(b.dataset.t)))
 );
