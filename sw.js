@@ -1,33 +1,53 @@
-const CACHE_NAME = 'smartattend-v9';
+const CACHE_NAME = 'smartattend-v10';
 const FONT_CACHE = 'smartattend-fonts-v1';
 
 const PRECACHE_ASSETS = [
-  '/',
-  '/index.html',
-  '/app.js',
-  '/manifest.json',
-  '/icon-192.png',
-  '/icon-512.png',
-  '/icon-maskable-512.png',
-  '/apple-touch-icon.png',
+  './',
+  './index.html',
+  './app.js',
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png',
+  './icon-maskable-512.png',
+  './apple-touch-icon.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(
+        PRECACHE_ASSETS.map(async (asset) => {
+          const url = new URL(asset, self.registration.scope).href;
+          const res = await fetch(url, { cache: 'no-cache' });
+          if (res.ok) {
+            await cache.put(url, res);
+          }
+        })
+      )
+    )
   );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME && key !== FONT_CACHE)
-          .map((key) => caches.delete(key))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME && key !== FONT_CACHE)
+            .map((key) => caches.delete(key))
+        )
       )
-    ).then(() => self.clients.claim())
+      .then(() => self.clients.claim())
+      .then(() =>
+        self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+          clients.forEach((client) => {
+            client.postMessage({ type: 'SW_UPDATED', version: CACHE_NAME });
+          });
+        })
+      )
   );
 });
 
@@ -66,11 +86,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Only handle same-origin requests with network-first strategy
+  // Only handle same-origin requests
   if (url.origin !== location.origin) return;
 
+  // Never cache the service worker script itself
+  if (url.pathname.endsWith('/sw.js')) return;
+
+  // Network-first (bypassing stale HTTP disk cache) so updates apply immediately in the PWA
+  const isCodeOrDoc =
+    request.mode === 'navigate' ||
+    url.pathname.endsWith('/') ||
+    url.pathname.endsWith('.html') ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.json');
+
   event.respondWith(
-    fetch(request)
+    fetch(isCodeOrDoc ? new Request(request.url, { cache: 'no-cache' }) : request)
       .then((response) => {
         if (response.ok) {
           const copy = response.clone();
@@ -82,7 +113,8 @@ self.addEventListener('fetch', (event) => {
         const cached = await caches.match(request);
         if (cached) return cached;
         if (request.mode === 'navigate') {
-          return caches.match('/index.html');
+          const fallbackUrl = new URL('./index.html', self.registration.scope).href;
+          return caches.match(fallbackUrl);
         }
         return Response.error();
       })

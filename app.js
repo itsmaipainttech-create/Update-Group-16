@@ -273,15 +273,42 @@ window.addEventListener('offline', () => {
 });
 syncOnline();
 
-// Service Worker with update detection
+// Service Worker with automatic update checks & seamless apply on GitHub Pages and root hosts
 let waitingWorker = null;
 if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let refreshing = false;
+
+  const reloadOnce = () => {
+    if (!refreshing) {
+      refreshing = true;
+      location.reload();
+    }
+  };
+
   navigator.serviceWorker
-    .register('/sw.js')
+    .register('./sw.js', { updateViaCache: 'none' })
     .then((reg) => {
+      const checkForUpdate = () => {
+        if (navigator.onLine) reg.update().catch(() => {});
+      };
+
+      // Check immediately on load, when PWA comes back to foreground, on focus, and every 5 min
+      checkForUpdate();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkForUpdate();
+      });
+      window.addEventListener('focus', checkForUpdate);
+      window.addEventListener('online', checkForUpdate);
+      setInterval(checkForUpdate, 5 * 60 * 1000);
+
       if (reg.waiting) {
         waitingWorker = reg.waiting;
-        $('updateBar').hidden = false;
+        if (hadController) {
+          waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+        } else {
+          $('updateBar').hidden = false;
+        }
       }
       reg.addEventListener('updatefound', () => {
         const nw = reg.installing;
@@ -289,6 +316,7 @@ if ('serviceWorker' in navigator) {
         nw.addEventListener('statechange', () => {
           if (nw.state === 'installed' && navigator.serviceWorker.controller) {
             waitingWorker = nw;
+            nw.postMessage({ type: 'SKIP_WAITING' });
             $('updateBar').hidden = false;
           }
         });
@@ -296,11 +324,13 @@ if ('serviceWorker' in navigator) {
     })
     .catch((e) => console.warn('SW registration failed:', e));
 
-  let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!refreshing) {
-      refreshing = true;
-      location.reload();
+    if (hadController) reloadOnce();
+  });
+
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'SW_UPDATED' && hadController) {
+      reloadOnce();
     }
   });
 }
