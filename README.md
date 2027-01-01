@@ -4,8 +4,8 @@ Biometric student attendance tracking Progressive Web App (PWA) for **Zamfara Co
 
 ## Live App Link
 
-- **GitHub Pages (Live PWA):** https://itsmaipainttech-create.github.io/GROUP-16-/
-- **GitHub Repository:** https://github.com/itsmaipainttech-create/GROUP-16-
+- **GitHub Pages (Live PWA):** https://itsmaipainttech-create.github.io/Update-Group-16/
+- **GitHub Repository:** https://github.com/itsmaipainttech-create/Update-Group-16
 
 > **Enable GitHub Pages (if not active yet):** Open repository **Settings → Pages**, under *Build and deployment* select **Deploy from a branch**, pick **main** and **/ (root)**, then click **Save**. Your live PWA link above will activate within a minute.
 
