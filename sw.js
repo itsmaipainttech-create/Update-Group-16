@@ -1,5 +1,6 @@
-const CACHE_NAME = 'smartattend-v13';
+const CACHE_NAME = 'smartattend-v16';
 const FONT_CACHE = 'smartattend-fonts-v1';
+const VOICE_CACHE = 'smartattend-voice-v1';
 
 const PRECACHE_ASSETS = [
   './',
@@ -37,7 +38,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME && key !== FONT_CACHE)
+            .filter((key) => key !== CACHE_NAME && key !== FONT_CACHE && key !== VOICE_CACHE)
             .map((key) => caches.delete(key))
         )
       )
@@ -90,8 +91,13 @@ self.addEventListener('fetch', (event) => {
   // Only handle same-origin requests
   if (url.origin !== location.origin) return;
 
-  // Never cache the service worker script itself
-  if (url.pathname.endsWith('/sw.js')) return;
+  // Never cache the service worker script, backend API routes, or synthetic voice cache URLs
+  if (
+    url.pathname.endsWith('/sw.js') ||
+    url.pathname.includes('/api/') ||
+    url.pathname.includes('/__voice_cache__/')
+  )
+    return;
 
   // Network-first (bypassing stale HTTP disk cache) so updates apply immediately in the PWA
   const isCodeOrDoc =

@@ -107,7 +107,10 @@ document.querySelectorAll('[data-close]').forEach((b) => {
 });
 document.querySelectorAll('.modal-bg').forEach((bg) => {
   bg.onclick = (e) => {
-    if (e.target === bg && bg.id !== 'confirmModal') bg.hidden = true;
+    if (e.target === bg && bg.id !== 'confirmModal') {
+      if (bg.id === 'fpRegModal') stop($('ecam'));
+      bg.hidden = true;
+    }
   };
 });
 
@@ -363,52 +366,145 @@ async function readFace(v, onProgress) {
   };
 }
 
-// ===== Voice (Gemini TTS first, browser speech fallback) =====
-async function voice(type, r, text) {
-  if (!soundOn) return;
+// ===== Voice (Gemini TTS only — persistent cache & fast routing) =====
+const VOICE_CACHE_NAME = 'smartattend-voice-v1';
+const voiceCache = new Map();
+let activeVoiceSrc = null;
+// On static GitHub Pages there is no Express /api/speak route — go straight to Supabase
+let localSpeakSupported = !location.hostname.endsWith('.github.io');
+
+function wrapPcmAsWav(pcmBytes) {
+  const h = new DataView(new ArrayBuffer(44));
+  const w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF');
+  h.setUint32(4, 36 + pcmBytes.length, true);
+  w(8, 'WAVEfmt ');
+  h.setUint32(16, 16, true);
+  h.setUint16(20, 1, true);
+  h.setUint16(22, 1, true);
+  h.setUint32(24, 24000, true);
+  h.setUint32(28, 48000, true);
+  h.setUint16(32, 2, true);
+  h.setUint16(34, 16, true);
+  w(36, 'data');
+  h.setUint32(40, pcmBytes.length, true);
+  const out = new Uint8Array(44 + pcmBytes.length);
+  out.set(new Uint8Array(h.buffer), 0);
+  out.set(pcmBytes, 44);
+  return out;
+}
+
+function voiceCacheUrl(key) {
+  return `${location.origin}/__voice_cache__/${encodeURIComponent(key)}`;
+}
+
+async function readVoiceWav(key) {
+  if (voiceCache.has(key)) return voiceCache.get(key);
+  if (!('caches' in window)) return null;
   try {
-    const ctx = ensureAudio();
-    const { data, error } = await db.functions.invoke('speak', {
-      body: { type, admission_number: r?.admission_number },
-    });
-    if (error || !data?.audio) throw error;
-    let b = Uint8Array.from(atob(data.audio), (c) => c.charCodeAt(0));
-    if (String.fromCharCode(...b.slice(0, 4)) !== 'RIFF') {
-      const h = new DataView(new ArrayBuffer(44));
-      const w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
-      w(0, 'RIFF');
-      h.setUint32(4, 36 + b.length, true);
-      w(8, 'WAVEfmt ');
-      h.setUint32(16, 16, true);
-      h.setUint16(20, 1, true);
-      h.setUint16(22, 1, true);
-      h.setUint32(24, 24000, true);
-      h.setUint32(28, 48000, true);
-      h.setUint16(32, 2, true);
-      h.setUint16(34, 16, true);
-      w(36, 'data');
-      h.setUint32(40, b.length, true);
-      b = new Uint8Array(await new Blob([h, b]).arrayBuffer());
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = await ctx.decodeAudioData(b.buffer);
-    src.connect(ctx.destination);
-    src.start();
+    const cache = await caches.open(VOICE_CACHE_NAME);
+    const res = await cache.match(voiceCacheUrl(key));
+    if (!res) return null;
+    const buf = new Uint8Array(await res.arrayBuffer());
+    voiceCache.set(key, buf);
+    return buf;
   } catch {
-    say(text, r?.gender);
+    return null;
   }
 }
 
-function say(text, gender) {
-  if (!soundOn || !('speechSynthesis' in window)) return;
-  const u = new SpeechSynthesisUtterance(text);
-  const want =
-    gender === 'Male' ? /\bmale|david|daniel|george/i : /female|zira|samantha|victoria/i;
-  u.lang = 'en-GB';
-  const v = speechSynthesis.getVoices().find((x) => x.lang.startsWith('en') && want.test(x.name));
-  if (v) u.voice = v;
-  speechSynthesis.cancel();
-  speechSynthesis.speak(u);
+async function saveVoiceWav(key, wavBytes) {
+  if (voiceCache.size > 40) voiceCache.delete(voiceCache.keys().next().value);
+  voiceCache.set(key, wavBytes);
+  if (!('caches' in window)) return;
+  try {
+    const cache = await caches.open(VOICE_CACHE_NAME);
+    await cache.put(
+      voiceCacheUrl(key),
+      new Response(wavBytes, { headers: { 'Content-Type': 'audio/wav' } })
+    );
+  } catch {}
+}
+
+async function fetchGeminiVoice(payload) {
+  // 1) Try same-origin Express /api/speak when supported
+  if (localSpeakSupported) {
+    try {
+      const res = await fetch('./api/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.audio) return json.audio;
+      } else if (res.status === 404 || res.status === 405 || res.status === 503) {
+        localSpeakSupported = false;
+      }
+    } catch {
+      localSpeakSupported = false;
+    }
+  }
+
+  // 2) Supabase Edge Function "speak" (direct on GitHub Pages)
+  const { data, error } = await db.functions.invoke('speak', { body: payload });
+  if (error || !data?.audio) {
+    throw error || new Error(data?.error || 'Gemini voice service unavailable.');
+  }
+  return data.audio;
+}
+
+async function getVoiceWav(type, r, text) {
+  const key = `${r?.gender || 'Female'}|${type}|${text || r?.admission_number || ''}`;
+  const cached = await readVoiceWav(key);
+  if (cached) return cached;
+
+  const b64 = await fetchGeminiVoice({
+    type,
+    text,
+    name: r?.name,
+    gender: r?.gender,
+    admission_number: r?.admission_number,
+  });
+  const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  const wav =
+    raw.length >= 4 && String.fromCharCode(raw[0], raw[1], raw[2], raw[3]) === 'RIFF'
+      ? raw
+      : wrapPcmAsWav(raw);
+  await saveVoiceWav(key, wav);
+  return wav;
+}
+
+async function voice(type, r, text) {
+  if (!soundOn || !navigator.onLine) return;
+  try {
+    const ctx = ensureAudio();
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+    const wav = await getVoiceWav(type, r, text);
+    const decoded = await ctx.decodeAudioData(wav.buffer.slice(0));
+    if (activeVoiceSrc) {
+      try {
+        activeVoiceSrc.stop();
+      } catch {}
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = decoded;
+    src.connect(ctx.destination);
+    activeVoiceSrc = src;
+    src.onended = () => {
+      if (activeVoiceSrc === src) activeVoiceSrc = null;
+    };
+    src.start();
+  } catch (e) {
+    console.warn('Gemini voice unavailable:', e?.message || e);
+  }
+}
+
+function prewarmVoice(type, r, text) {
+  if (!soundOn || !navigator.onLine) return;
+  getVoiceWav(type, r, text).catch(() => {});
 }
 
 const okSvg =
@@ -427,16 +523,187 @@ const fail = (txt) => {
   show(`${badSvg}<h2>${esc(txt)}</h2><p>Please try again or contact the admin.</p>`, true);
 };
 
+// ===== Strong Live Geofence Monitor & Auto Exit Logging =====
+let geoCfg = null;
+let geoWatchId = null;
+let lastGeoPos = null;
+let outsideStreak = 0;
+let isCurrentlyOutside = false;
+
+function calcDistMeters(lat1, lng1, lat2, lng2) {
+  const r = Math.PI / 180;
+  const h =
+    Math.sin(((lat2 - lat1) * r) / 2) ** 2 +
+    Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lng2 - lng1) * r) / 2) ** 2;
+  return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function getActiveStudent() {
+  try {
+    const raw = localStorage.getItem('sa_active_student');
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || obj.date !== today()) {
+      localStorage.removeItem('sa_active_student');
+      return null;
+    }
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+function setActiveStudent(obj) {
+  if (!obj) {
+    localStorage.removeItem('sa_active_student');
+  } else {
+    localStorage.setItem('sa_active_student', JSON.stringify(obj));
+  }
+}
+
+function updateGeoWarnUI(outside, dist, radius) {
+  const bar = $('geoWarnBar');
+  if (!bar) return;
+  if (!outside) {
+    bar.hidden = true;
+    return;
+  }
+  const rounded = Math.round(dist);
+  $('geoWarnTitle').textContent = `Warning: Outside college area (${rounded}m away)`;
+  $('geoWarnSub').textContent = `Allowed range is ${radius}m. Please return inside the college.`;
+  bar.hidden = false;
+}
+
+async function reportStudentExit(dist) {
+  const active = getActiveStudent();
+  if (!active || active.exitLogged || !navigator.onLine) return;
+  active.exitLogged = true;
+  setActiveStudent(active);
+  try {
+    await fp({
+      step: 'markExit',
+      admission_number: active.admission_number,
+      distance_m: Math.round(dist),
+    });
+    toast(`Left college area (${Math.round(dist)}m) — exit recorded.`, 'bad');
+  } catch {
+    // Allow retry on next confirmed outside reading
+    active.exitLogged = false;
+    setActiveStudent(active);
+  }
+}
+
+function handleGeoReading(pos) {
+  const { latitude, longitude, accuracy = 999 } = pos.coords;
+  // Ignore very noisy readings if we already have a better fix
+  if (accuracy > 150 && lastGeoPos && lastGeoPos.accuracy < 80) return;
+  lastGeoPos = { latitude, longitude, accuracy, ts: Date.now() };
+
+  if (!geoCfg || geoCfg.latitude == null || geoCfg.longitude == null) {
+    updateGeoWarnUI(false);
+    isCurrentlyOutside = false;
+    outsideStreak = 0;
+    return;
+  }
+
+  const radius = Number(geoCfg.radius_m) || 300;
+  const dist = calcDistMeters(latitude, longitude, geoCfg.latitude, geoCfg.longitude);
+
+  if (dist > radius) {
+    outsideStreak++;
+    // Confirm outside after 2 consecutive readings (or immediately if far outside with strong GPS)
+    const confirmed = outsideStreak >= 2 || (dist > radius + 50 && accuracy <= 50);
+    if (confirmed) {
+      updateGeoWarnUI(true, dist, radius);
+      if (!isCurrentlyOutside) {
+        isCurrentlyOutside = true;
+        playTone('bad');
+        voice('outside', null, 'Warning. You are outside the college area.');
+        toast(`Warning: You are ${Math.round(dist)}m outside college area!`, 'bad');
+      }
+      reportStudentExit(dist);
+    }
+  } else {
+    outsideStreak = 0;
+    if (isCurrentlyOutside) {
+      isCurrentlyOutside = false;
+      updateGeoWarnUI(false);
+      toast('Back inside college area.', 'ok');
+    } else {
+      updateGeoWarnUI(false);
+    }
+    // Re-arm exit logging if the student walks back in and leaves again later
+    const active = getActiveStudent();
+    if (active && active.exitLogged) {
+      active.exitLogged = false;
+      setActiveStudent(active);
+    }
+  }
+}
+
+function startLocationMonitor() {
+  if (!('geolocation' in navigator)) return;
+  if (geoWatchId != null) {
+    navigator.geolocation.clearWatch(geoWatchId);
+    geoWatchId = null;
+  }
+  if (!geoCfg || geoCfg.latitude == null || geoCfg.longitude == null) {
+    updateGeoWarnUI(false);
+    return;
+  }
+  geoWatchId = navigator.geolocation.watchPosition(handleGeoReading, () => {}, {
+    enableHighAccuracy: true,
+    maximumAge: 3000,
+    timeout: 10000,
+  });
+}
+
+async function loadGeoSettings() {
+  try {
+    const { data } = await db
+      .from('settings')
+      .select('latitude,longitude,radius_m')
+      .eq('id', 1)
+      .maybeSingle();
+    if (data) {
+      geoCfg = data;
+      startLocationMonitor();
+    }
+  } catch {}
+}
+
+loadGeoSettings();
+setInterval(loadGeoSettings, 5 * 60 * 1000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && geoCfg?.latitude != null) {
+    navigator.geolocation?.getCurrentPosition(handleGeoReading, () => {}, {
+      enableHighAccuracy: true,
+      timeout: 5000,
+      maximumAge: 2000,
+    });
+  }
+});
+
 const where = () =>
-  new Promise((res) =>
-    navigator.geolocation
-      ? navigator.geolocation.getCurrentPosition(
-          (p) => res(p.coords),
-          () => res({}),
-          { enableHighAccuracy: true, timeout: 10000 }
-        )
-      : res({})
-  );
+  new Promise((res) => {
+    // Reuse fresh high-accuracy fix from live monitor for instant response
+    if (lastGeoPos && Date.now() - lastGeoPos.ts < 15000 && lastGeoPos.accuracy <= 80) {
+      return res({
+        latitude: lastGeoPos.latitude,
+        longitude: lastGeoPos.longitude,
+        accuracy: lastGeoPos.accuracy,
+      });
+    }
+    if (!navigator.geolocation) return res({});
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        handleGeoReading(p);
+        res(p.coords);
+      },
+      () => res(lastGeoPos || {}),
+      { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 }
+    );
+  });
 
 // ===== Sign In / Sign Out Selection =====
 let action = 'in';
@@ -463,12 +730,32 @@ function outcome(r) {
     no_sign_in: 'You did not sign in today.',
   };
   if (errs[r.result]) {
-    r.result === 'not_found'
-      ? voice('not_found', null, 'Sorry, there is no record of you in this system.')
-      : say(errs[r.result]);
+    const errSpeech =
+      r.result === 'not_found'
+        ? 'Sorry, there is no record of you in this system.'
+        : errs[r.result];
+    voice(r.result, null, errSpeech);
     return fail(errs[r.result]);
   }
   const done = r.result === 'already';
+  if (action === 'in') {
+    setActiveStudent({
+      admission_number: r.admission_number,
+      name: r.name,
+      gender: r.gender,
+      date: today(),
+      exitLogged: false,
+    });
+  } else if (action === 'out' && !done) {
+    setActiveStudent(null);
+  }
+  const spoken = done
+    ? `${r.name}, you are already recorded.`
+    : action === 'in'
+    ? `Welcome, ${r.name}.`
+    : `Goodbye, ${r.name}.`;
+  // Start loading/playing Gemini voice immediately in parallel with the UI transition
+  voice(done ? 'already' : action, r, spoken);
   playTone('ok');
   if (!done) launchConfetti();
   show(
@@ -485,12 +772,10 @@ function outcome(r) {
       action === 'in' ? 'Welcome to ZACAST!' : 'Goodbye!'
     }</b>`
   );
-  const spoken = done
-    ? `${r.name}, you are already recorded.`
-    : action === 'in'
-    ? `Welcome, ${r.name}.`
-    : `Goodbye, ${r.name}.`;
-  voice(done ? 'already' : action, r, spoken);
+  // Pre-warm Sign Out clip in the background so signing out later speaks instantly
+  if (!done && action === 'in') {
+    setTimeout(() => prewarmVoice('out', r, `Goodbye, ${r.name}.`), 1200);
+  }
 }
 
 // ===== Face Attendance =====
@@ -503,7 +788,6 @@ async function attend() {
   if (busy) return;
   busy = true;
   scanCancelled = false;
-  if ('speechSynthesis' in window) speechSynthesis.speak(new SpeechSynthesisUtterance(''));
   ensureAudio();
   try {
     page('scanPage');
@@ -582,9 +866,12 @@ $('fpBtn').onclick = async () => {
   ensureAudio();
   try {
     toast('Touch fingerprint sensor...');
+    // Start GPS lookup right away in parallel with WebAuthn instead of waiting after
+    const posPromise = where();
     const { options, id } = await fp({ step: 'authOptions' });
     const response = await SimpleWebAuthnBrowser.startAuthentication({ optionsJSON: options });
-    const pos = await where();
+    toast('Verifying attendance...');
+    const pos = await posPromise;
     outcome(
       await fp({
         step: 'authVerify',
@@ -607,29 +894,212 @@ $('fpBtn').onclick = async () => {
   }
 };
 
+// ===== Self-Service New Student Setup (No referral code — Name check -> Face + Fingerprint) =====
+let enrollStudent = null;
+
+function setEnrollStep(step) {
+  $('enrollStep1').hidden = step !== 1;
+  $('enrollStep2').hidden = step !== 2;
+  if (step !== 2) stop($('ecam'));
+}
+
+function updateEnrollBadges() {
+  if (!enrollStudent) return;
+  const f = $('enrollFaceBadge');
+  f.textContent = enrollStudent.hasFace ? 'Face Photo: Saved ✓' : 'Face Photo: Not set';
+  f.classList.toggle('ok', !!enrollStudent.hasFace);
+  const p = $('enrollFpBadge');
+  p.textContent = enrollStudent.hasFingerprint ? 'Fingerprint: Registered ✓' : 'Fingerprint: Not set';
+  p.classList.toggle('ok', !!enrollStudent.hasFingerprint);
+  $('enrollFaceBtn').textContent = enrollStudent.hasFace
+    ? 'Update Face & Photo'
+    : 'Capture Face & Photo';
+  $('enrollFpBtn').textContent = enrollStudent.hasFingerprint
+    ? 'Update Fingerprint'
+    : 'Register Fingerprint';
+}
+
+function openEnrollStep2(stu) {
+  enrollStudent = stu;
+  $('enrollName').textContent = stu.full_name;
+  $('enrollMeta').textContent = `${stu.admission_number} • ${stu.department}${stu.level ? ' • ' + stu.level : ''}`;
+  const av = $('enrollAvatar');
+  if (stu.photo) {
+    av.outerHTML = `<img id="enrollAvatar" class="enroll-avatar" src="${esc(stu.photo)}" alt="">`;
+  } else {
+    const initial = (stu.full_name || 'Z').trim().charAt(0).toUpperCase();
+    av.outerHTML = `<div id="enrollAvatar" class="enroll-avatar">${esc(initial)}</div>`;
+  }
+  $('enrollStatus').hidden = true;
+  updateEnrollBadges();
+  setEnrollStep(2);
+}
+
 $('fpReg').onclick = () => {
-  $('fpAdmInput').value = '';
-  $('fpCodeInput').value = '';
+  enrollStudent = null;
+  $('enrollQuery').value = '';
+  $('enrollErr').hidden = true;
+  $('enrollMatches').hidden = true;
+  $('enrollMatches').innerHTML = '';
+  setEnrollStep(1);
   openModal('fpRegModal');
 };
 
-$('fpRegSubmit').onclick = async () => {
-  const admission_number = $('fpAdmInput').value.trim();
-  const code = $('fpCodeInput').value.trim();
-  if (!admission_number || !code) return toast('Enter both admission number and code.', 'bad');
-  $('fpRegSubmit').disabled = true;
+$('enrollCancelBtn').onclick = () => {
+  stop($('ecam'));
+  closeModal('fpRegModal');
+};
+$('enrollDoneBtn').onclick = () => {
+  stop($('ecam'));
+  closeModal('fpRegModal');
+  toast('Setup complete! You can now sign in.', 'ok');
+};
+$('enrollBackBtn').onclick = () => {
+  enrollStudent = null;
+  $('enrollErr').hidden = true;
+  $('enrollMatches').hidden = true;
+  setEnrollStep(1);
+};
+
+async function runEnrollLookup() {
+  const query = $('enrollQuery').value.trim();
+  $('enrollErr').hidden = true;
+  $('enrollMatches').hidden = true;
+  if (query.length < 2) {
+    $('enrollErr').textContent = 'Enter your full name or admission number.';
+    $('enrollErr').hidden = false;
+    return;
+  }
+  $('enrollFindBtn').disabled = true;
+  $('enrollFindBtn').textContent = 'Checking...';
   try {
-    const { options, id } = await fp({ step: 'regOptions', admission_number, code });
-    const response = await SimpleWebAuthnBrowser.startRegistration({ optionsJSON: options });
-    await fp({ step: 'regVerify', id, response });
-    closeModal('fpRegModal');
-    playTone('ok');
-    toast('Fingerprint registered on this phone!', 'ok');
+    const { students: matches } = await fp({ step: 'selfLookup', query });
+    if (!matches || matches.length === 0) {
+      playTone('bad');
+      voice('not_found', null, 'Sorry, there is no record of you in this system.');
+      $('enrollErr').textContent =
+        'Sorry, your record was not found in the system. Please contact the admin.';
+      $('enrollErr').hidden = false;
+      return;
+    }
+    if (matches.length === 1) {
+      playTone('ok');
+      openEnrollStep2(matches[0]);
+      return;
+    }
+    // Multiple matches — let the student pick their exact record
+    $('enrollMatches').innerHTML = matches
+      .map(
+        (m, i) =>
+          `<button type="button" class="enroll-match" data-idx="${i}"><b>${esc(m.full_name)}</b><small>${esc(m.admission_number)} • ${esc(m.department)}${m.level ? ' • ' + esc(m.level) : ''}</small></button>`
+      )
+      .join('');
+    $('enrollMatches').hidden = false;
+    $('enrollMatches').onclick = (e) => {
+      const btn = e.target.closest('.enroll-match');
+      if (!btn) return;
+      playTone('ok');
+      openEnrollStep2(matches[Number(btn.dataset.idx)]);
+    };
   } catch (e) {
     playTone('bad');
-    toast(e.message || 'Fingerprint registration failed.', 'bad');
+    $('enrollErr').textContent = e.message || 'Could not verify student record.';
+    $('enrollErr').hidden = false;
   } finally {
-    $('fpRegSubmit').disabled = false;
+    $('enrollFindBtn').disabled = false;
+    $('enrollFindBtn').textContent = 'Continue';
+  }
+}
+
+$('enrollFindBtn').onclick = runEnrollLookup;
+$('enrollQuery').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') runEnrollLookup();
+});
+
+function snapshotFromVideo(videoEl) {
+  const c = document.createElement('canvas');
+  const w = 240;
+  const h = Math.round(((videoEl.videoHeight || 240) / (videoEl.videoWidth || 240)) * w);
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.translate(w, 0);
+  ctx.scale(-1, 1);
+  ctx.drawImage(videoEl, 0, 0, w, h);
+  return c.toDataURL('image/jpeg', 0.65);
+}
+
+$('enrollFaceBtn').onclick = async () => {
+  if (!enrollStudent) return;
+  const st = $('enrollStatus');
+  st.hidden = false;
+  st.textContent = 'Opening camera...';
+  $('enrollFaceBtn').disabled = true;
+  try {
+    await camera($('ecam'));
+    st.textContent = 'Loading face model...';
+    await models();
+    st.textContent = 'Look at the camera...';
+    const captured = await readFace($('ecam'), (got, total) => {
+      st.textContent = `Hold still — frame ${got}/${total}...`;
+    });
+    if (!captured) {
+      playTone('bad');
+      st.textContent = 'No face detected. Try better lighting.';
+      return;
+    }
+    const photo = snapshotFromVideo($('ecam'));
+    st.textContent = 'Saving face & photo...';
+    await fp({
+      step: 'selfSaveFace',
+      student_id: enrollStudent.id,
+      face_data: captured.data,
+      photo,
+      gender: captured.gender,
+    });
+    enrollStudent.hasFace = true;
+    enrollStudent.photo = photo;
+    const av = $('enrollAvatar');
+    av.outerHTML = `<img id="enrollAvatar" class="enroll-avatar" src="${esc(photo)}" alt="">`;
+    updateEnrollBadges();
+    st.textContent = '✓ Face & photo saved successfully!';
+    playTone('ok');
+    toast('Face & photo saved!', 'ok');
+  } catch (e) {
+    playTone('bad');
+    st.textContent = e.message || 'Could not save face photo.';
+    toast(st.textContent, 'bad');
+  } finally {
+    stop($('ecam'));
+    $('enrollFaceBtn').disabled = false;
+  }
+};
+
+$('enrollFpBtn').onclick = async () => {
+  if (!enrollStudent) return;
+  const st = $('enrollStatus');
+  st.hidden = false;
+  st.textContent = 'Touch your phone fingerprint sensor...';
+  $('enrollFpBtn').disabled = true;
+  try {
+    const { options, id } = await fp({ step: 'regOptionsSelf', student_id: enrollStudent.id });
+    const response = await SimpleWebAuthnBrowser.startRegistration({ optionsJSON: options });
+    st.textContent = 'Saving fingerprint...';
+    await fp({ step: 'regVerify', id, response });
+    enrollStudent.hasFingerprint = true;
+    updateEnrollBadges();
+    st.textContent = '✓ Fingerprint registered on this phone!';
+    playTone('ok');
+    toast('Fingerprint registered!', 'ok');
+  } catch (e) {
+    playTone('bad');
+    st.textContent =
+      e.name === 'NotAllowedError'
+        ? 'Fingerprint cancelled or not supported on this phone.'
+        : e.message || 'Fingerprint registration failed.';
+    toast(st.textContent, 'bad');
+  } finally {
+    $('enrollFpBtn').disabled = false;
   }
 };
 
@@ -940,7 +1410,10 @@ async function records() {
       recentList
         .map((y) => {
           const stu = s.find((x) => x.id === y.student_id);
-          return `<div class="item" style="margin:0"><span><b>${esc(stu?.full_name || 'Student')}</b><span class="method-badge">${esc(y.method_in || 'Face')}</span></span><span>${time(y.time_in)} <span class="tag ${esc(y.status)}">${esc(y.status)}</span></span></div>`;
+          const leftTag = /left college/i.test(y.note || '')
+            ? ' <span class="tag Left">Left College</span>'
+            : '';
+          return `<div class="item" style="margin:0"><span><b>${esc(stu?.full_name || 'Student')}</b><span class="method-badge">${esc(y.method_in || 'Face')}</span>${leftTag}</span><span>${time(y.time_in)} <span class="tag ${esc(y.status)}">${esc(y.status)}</span></span></div>`;
         })
         .join('') || '<p style="text-align:center;color:#5b7763;padding:8px">No attendance recorded yet today.</p>';
   }
@@ -974,10 +1447,12 @@ function draw() {
   const list = getFilteredRows();
   $('recT').innerHTML =
     list
-      .map(
-        (r) =>
-          `<div class="item rec-item" data-sid="${r.id}"><span><b>${esc(r.name)}</b><br><small style="color:#486f54">${esc(r.adm)} • ${esc(r.dep)}</small>${r.note ? `<br><small style="color:#7d5d00">Note: ${esc(r.note)}</small>` : ''}</span><span>${r.inStr} to ${r.outStr}<br><span class="tag ${esc(r.status)}">${esc(r.status)}</span>${r.method !== '-' ? `<span class="method-badge">${esc(r.method)}</span>` : ''}</span></div>`
-      )
+      .map((r) => {
+        const leftBadge = /left college/i.test(r.note || '')
+          ? '<span class="tag Left" style="margin-left:4px">Left College</span>'
+          : '';
+        return `<div class="item rec-item" data-sid="${r.id}"><span><b>${esc(r.name)}</b><br><small style="color:#486f54">${esc(r.adm)} • ${esc(r.dep)}</small>${r.note ? `<br><small style="color:#991b1b;font-weight:600">${esc(r.note)}</small>` : ''}</span><span>${r.inStr} to ${r.outStr}<br><span class="tag ${esc(r.status)}">${esc(r.status)}</span>${leftBadge}${r.method !== '-' ? `<span class="method-badge">${esc(r.method)}</span>` : ''}</span></div>`;
+      })
       .join('') || '<p style="text-align:center;color:#5b7763;padding:12px">No students match this filter.</p>';
 }
 
@@ -1386,5 +1861,6 @@ $('saveSet').onclick = async () => {
     playTone('ok');
     toast('Settings saved!', 'ok');
     settings();
+    loadGeoSettings();
   } catch {}
 };
