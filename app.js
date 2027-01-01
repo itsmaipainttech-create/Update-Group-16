@@ -703,8 +703,84 @@ $('fpRegSubmit').onclick = async () => {
   }
 };
 
-// ===== Page Router with Smooth Enter Animation =====
+// ===== Page Router with Smooth Enter Animation & Always-Home Default =====
+const ADMIN_PAGES = ['login', 'dash', 'reg', 'rec', 'set'];
+const ADMIN_IDLE_MS = 2 * 60 * 1000; // 2 minutes inactivity timeout
+const ADMIN_WARN_MS = ADMIN_IDLE_MS - 15 * 1000; // 15s heads-up warning
+
+let currentPage = 'home';
+let lastAdminActivity = 0;
+let idleWarnTimer = null;
+let idleTimer = null;
+let warnedIdle = false;
+
+function stopAdminIdleTimer() {
+  clearTimeout(idleWarnTimer);
+  clearTimeout(idleTimer);
+  idleWarnTimer = null;
+  idleTimer = null;
+  warnedIdle = false;
+}
+
+function handleAdminTimeout() {
+  if (!ADMIN_PAGES.includes(currentPage)) return;
+  stopAdminIdleTimer();
+  if (currentPage === 'login') {
+    $('pw').value = '';
+    document.querySelectorAll('.modal-bg').forEach((m) => (m.hidden = true));
+    toast(
+      lang === 'ha'
+        ? 'Bayan minti 2 ba aiki — an dawo shafin farko.'
+        : 'Inactive for 2 min — returned to Home.',
+      'ok'
+    );
+    page('home');
+  } else {
+    doLogout(true);
+  }
+}
+
+function resetAdminIdleTimer() {
+  if (!ADMIN_PAGES.includes(currentPage)) return;
+  lastAdminActivity = Date.now();
+  warnedIdle = false;
+  clearTimeout(idleWarnTimer);
+  clearTimeout(idleTimer);
+  idleWarnTimer = setTimeout(() => {
+    if (!ADMIN_PAGES.includes(currentPage) || warnedIdle) return;
+    warnedIdle = true;
+    toast(
+      lang === 'ha'
+        ? 'Zai koma shafin farko nan da dakika 15...'
+        : 'Returning to Home in 15s due to inactivity...'
+    );
+  }, ADMIN_WARN_MS);
+  idleTimer = setTimeout(handleAdminTimeout, ADMIN_IDLE_MS);
+}
+
+['pointerdown', 'keydown', 'touchstart', 'input', 'change', 'scroll'].forEach((evt) => {
+  document.addEventListener(
+    evt,
+    () => {
+      if (ADMIN_PAGES.includes(currentPage)) resetAdminIdleTimer();
+    },
+    { passive: true, capture: true }
+  );
+});
+
+// Catch idle time even if mobile browser paused timers while sleeping/backgrounded
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && ADMIN_PAGES.includes(currentPage)) {
+    if (lastAdminActivity && Date.now() - lastAdminActivity >= ADMIN_IDLE_MS) {
+      handleAdminTimeout();
+    } else {
+      resetAdminIdleTimer();
+    }
+  }
+});
+
 function page(p) {
+  currentPage = p;
   ['home', 'scanPage', 'result', 'login', 'dash', 'reg', 'rec', 'set'].forEach((x) => {
     const el = $(x);
     const active = x === p;
@@ -718,6 +794,11 @@ function page(p) {
   const a = ['dash', 'reg', 'rec', 'set'].includes(p);
   $('nav').hidden = !a;
   if (!a) stop($('rcam'));
+  if (ADMIN_PAGES.includes(p)) {
+    resetAdminIdleTimer();
+  } else {
+    stopAdminIdleTimer();
+  }
   document.querySelectorAll('[data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === p));
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -732,6 +813,12 @@ async function refreshBtn() {
   $('adminBtn').hidden = !(await isAdmin());
 }
 refreshBtn();
+
+// Always keep Student Attendance (#home) as the default page on every launch/reload
+if (location.hash === '#admin') {
+  history.replaceState(null, '', location.pathname + location.search);
+}
+page('home');
 
 let taps = 0;
 let tapTimer = null;
@@ -753,7 +840,6 @@ $('logo').onclick = () => {
     toast(lang === 'ha' ? `Saura taba ${left} don bude Admin` : `${left} more taps for Admin`);
   }
 };
-if (location.hash === '#admin') page('login');
 document.querySelectorAll('.back').forEach((b) => (b.onclick = () => page('home')));
 
 const must = ({ data, error }) => {
@@ -797,7 +883,8 @@ async function open_() {
   await Promise.all([records(), students(), settings()]);
 }
 
-async function doLogout() {
+async function doLogout(isAutoTimeout = false) {
+  stopAdminIdleTimer();
   const btns = document.querySelectorAll('.logout-act');
   btns.forEach((b) => (b.disabled = true));
   try {
@@ -812,12 +899,21 @@ async function doLogout() {
     $('adminBtn').hidden = true;
     await refreshBtn();
     btns.forEach((b) => (b.disabled = false));
-    toast(
-      lang === 'ha'
-        ? 'An fita — an dawo wurin halartar dalibai.'
-        : 'Logged out — back to Student Attendance.',
-      'ok'
-    );
+    if (isAutoTimeout === true) {
+      toast(
+        lang === 'ha'
+          ? 'Bayan minti 2 ba aiki — an dawo shafin farko.'
+          : 'Idle for 2 min — returned to Student Attendance.',
+        'ok'
+      );
+    } else {
+      toast(
+        lang === 'ha'
+          ? 'An fita — an dawo wurin halartar dalibai.'
+          : 'Logged out — back to Student Attendance.',
+        'ok'
+      );
+    }
     page('home');
   }
 }

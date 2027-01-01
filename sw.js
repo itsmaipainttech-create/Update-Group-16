@@ -1,4 +1,4 @@
-const CACHE_NAME = 'smartattend-v11';
+const CACHE_NAME = 'smartattend-v12';
 const FONT_CACHE = 'smartattend-fonts-v1';
 
 const PRECACHE_ASSETS = [
